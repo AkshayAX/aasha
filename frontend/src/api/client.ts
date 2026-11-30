@@ -1,0 +1,245 @@
+// Thin typed client for the gateway. All services live behind /api on the same origin.
+
+export type Lang = string; // language code from the registry (en, kn, hi, ta, ...)
+
+export interface User {
+  id: string;
+  phone: string;
+  real_name: string;
+  nickname: string;
+  reputation: number;
+  preferred_language: Lang;
+  created_at: string;
+}
+
+export interface Area {
+  id: number;
+  name: string;
+  names?: Record<string, string> | null;
+  city: string;
+  district: string;
+  state: string;
+  lat: number;
+  lng: number;
+}
+
+export interface Category {
+  id: string;
+  name_en: string;
+  names: Record<string, string>;
+  spoken?: Record<string, string> | null;
+  icon: string;
+  department: string;
+  dedup_radius_m: number;
+  dedup_window_days: number;
+  deletion_window_hours: number;
+}
+
+export interface Issue {
+  id: string;
+  code: string;
+  category_id: string;
+  category_name: string;
+  category_icon: string;
+  title: string;
+  titles?: Record<string, string>;
+  description: string;
+  severity: "low" | "medium" | "high";
+  lat: number;
+  lng: number;
+  address: string | null;
+  area: Area | null;
+  photo_url: string | null;
+  status: "open" | "resolved" | "withdrawn";
+  reporters_count: number;
+  resolved_votes: number;
+  unresolved_votes: number;
+  reopened_count: number;
+  created_by_nick: string;
+  created_at: string;
+  last_reported_at: string;
+  resolved_at: string | null;
+  distance_m?: number | null;
+}
+
+export interface IssueDetail extends Issue {
+  reports: { id: string; user_nick: string; description: string; language: string; photo_url: string | null; created_at: string }[];
+  timeline: { type: string; user_nick: string | null; meta: Record<string, unknown> | null; created_at: string }[];
+  me: {
+    report_id: string;
+    reported_at: string;
+    can_withdraw_until: string;
+    can_withdraw: boolean;
+    my_vote: "resolved" | "unresolved" | null;
+    my_vote_at: string | null;
+  } | null;
+}
+
+export interface Draft {
+  category_id: string;
+  title: string;
+  title_local?: string;
+  description: string;
+  severity: "low" | "medium" | "high";
+  transcript?: string;
+  language?: Lang;
+  lat: number | null;
+  lng: number | null;
+  place?: string | null;
+  photo_url?: string | null;
+}
+
+export interface AgentSession {
+  stage: "idle" | "confirm_report" | "choose_issue" | "confirm_vote" | "confirm_action" | "confirm_own";
+  conversation_id?: string;
+  action_id?: string;
+  action?: { kind: string; code?: string; title?: string };
+  draft?: Draft;
+  pending_vote?: { id: string; title: string; code: string; vote: "resolved" | "unresolved" };
+  candidates?: { id: string; title: string; code: string }[];
+  vote?: string;
+}
+
+export interface TurnResult {
+  reply: string;
+  language: Lang;
+  intent: string;
+  engine: string;
+  session: AgentSession;
+  ui: {
+    draft?: Draft;
+    issues?: Issue[];
+    created?: { merged: boolean; reopened: boolean; already_reported: boolean; issue: Issue; report_id: string };
+  };
+}
+
+export interface AgentConfig {
+  llm: { provider: string; model: string; available: boolean; last_error: string | null };
+  stt: { default: string; options: string[] };
+  tts: { default: string; options: string[] };
+  languages: { code: string; name: string; native: string; bcp47: string; tier: "full" | "ai" }[];
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+const TOKEN_KEY = "aasha.token";
+export const tokenStore = {
+  get: () => localStorage.getItem(TOKEN_KEY),
+  set: (t: string | null) => (t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY)),
+};
+
+function detailToMessage(detail: unknown): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    return detail
+      .map((d) => (typeof d === "object" && d && "msg" in d ? String((d as { msg: string }).msg).replace(/^Value error, /, "") : String(d)))
+      .join("; ");
+  }
+  return "Something went wrong";
+}
+
+export async function api<T>(path: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  const token = tokenStore.get();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  let body = init.body;
+  if (init.json !== undefined) {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(init.json);
+  }
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers, body });
+  } catch {
+    throw new ApiError(0, "Network error. Check your connection.");
+  }
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      msg = detailToMessage((await res.json()).detail);
+    } catch {
+      /* non-JSON error */
+    }
+    if (res.status === 401 && token) tokenStore.set(null);
+    throw new ApiError(res.status, msg);
+  }
+  const type = res.headers.get("content-type") || "";
+  return (type.includes("application/json") ? res.json() : res.blob()) as Promise<T>;
+}
+
+export const Api = {
+  register: (b: { phone: string; real_name: string; nickname: string; preferred_language: Lang }) =>
+    api<{ provider: string; demo_code: string | null }>("/api/users/auth/register", { method: "POST", json: b }),
+  login: (phone: string) =>
+    api<{ provider: string; demo_code: string | null }>("/api/users/auth/login", { method: "POST", json: { phone } }),
+  verify: (phone: string, code: string) =>
+    api<{ access_token: string; user: User }>("/api/users/auth/verify", { method: "POST", json: { phone, code } }),
+  me: () => api<User>("/api/users/me"),
+  patchMe: (b: Partial<Pick<User, "real_name" | "preferred_language">>) => api<User>("/api/users/me", { method: "PATCH", json: b }),
+  leaderboard: () => api<{ nickname: string; reputation: number }[]>("/api/users/leaderboard"),
+
+  categories: () => api<Category[]>("/api/issues/categories"),
+  issues: (params: Record<string, string | number | boolean | undefined>) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));
+    return api<{ total: number; items: Issue[] }>(`/api/issues?${q}`);
+  },
+  issue: (id: string) => api<IssueDetail>(`/api/issues/${id}`),
+  vote: (id: string, vote: "resolved" | "unresolved") =>
+    api<{ issue: Issue; status_changed: boolean }>(`/api/issues/${id}/votes`, { method: "POST", json: { vote } }),
+  withdraw: (reportId: string) => api<Issue>(`/api/issues/reports/${reportId}`, { method: "DELETE" }),
+  createReport: (b: Record<string, unknown>) =>
+    api<{ merged: boolean; reopened: boolean; already_reported: boolean; issue: Issue }>("/api/issues/reports", { method: "POST", json: b }),
+  officers: (areaId: number) =>
+    api<{ id: number; level: string; department: string; designation: string; name: string; email: string }[]>(
+      `/api/issues/officers?area_id=${areaId}`,
+    ),
+  upload: (file: Blob) => {
+    const fd = new FormData();
+    fd.append("file", file, "photo.jpg");
+    return api<{ url: string }>("/api/issues/uploads", { method: "POST", body: fd });
+  },
+  geocode: (lat: number, lng: number) => api<{ area: Area | null; address: string | null }>(`/api/issues/geocode?lat=${lat}&lng=${lng}`),
+
+  agentConfig: () => api<AgentConfig>("/api/agent/config"),
+  turn: (b: { text: string; language: Lang; session: AgentSession; location?: { lat: number; lng: number } | null; photo_url?: string | null }) =>
+    api<TurnResult>("/api/agent/turn", { method: "POST", json: b }),
+  stt: (audio: Blob, language: Lang, provider: string) => {
+    const fd = new FormData();
+    fd.append("audio", audio, "speech.wav");
+    fd.append("language", language);
+    fd.append("provider", provider);
+    return api<{ text: string }>("/api/agent/stt", { method: "POST", body: fd });
+  },
+  tts: (text: string, language: Lang, provider: string) =>
+    api<Blob>("/api/agent/tts", { method: "POST", json: { text, language, provider } }),
+
+  filters: () =>
+    api<{
+      states: { state: string; districts: { district: string; cities: string[] }[] }[];
+      categories: { id: string; name_en: string; names: Record<string, string>; icon: string }[];
+    }>("/api/analytics/filters"),
+  summary: (q: string) => api<Summary>(`/api/analytics/summary?${q}`),
+  timeseries: (q: string) => api<{ day: string; reported: number; resolved: number }[]>(`/api/analytics/timeseries?${q}`),
+};
+
+export interface Summary {
+  totals: {
+    issues: number;
+    open: number;
+    resolved: number;
+    reports: number;
+    reopened: number;
+    avg_resolution_hours: string | number | null;
+    open_high_severity: number;
+    citizens: number;
+    resolution_rate: number;
+  };
+  by_category: { id: string; name_en: string; names: Record<string, string>; icon: string; open: number; resolved: number; reports: number }[];
+  by_region: { state: string; city: string; area: string; area_id: number | null; open: number; resolved: number; reports: number }[];
+  by_state: { state: string; open: number; resolved: number }[];
+}

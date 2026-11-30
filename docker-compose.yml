@@ -1,0 +1,85 @@
+# Aasha - voice-first civic issues. `docker compose up --build` then open http://localhost:3000
+# Works with no .env file: every setting has a default; AI keys are optional.
+
+x-service: &service
+  restart: unless-stopped
+  env_file:
+    - path: .env
+      required: false
+  environment: &service-env
+    DATABASE_URL: postgresql+asyncpg://aasha:aasha@postgres:5432/aasha
+    USER_SERVICE_URL: http://user-service:8000
+    ISSUE_SERVICE_URL: http://issue-service:8000
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aasha
+      POSTGRES_PASSWORD: aasha
+      POSTGRES_DB: aasha
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aasha -d aasha"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  user-service:
+    <<: *service
+    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: user_service } }
+    environment:
+      <<: *service-env
+      SERVICE_NAME: user-service
+
+  issue-service:
+    <<: *service
+    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: issue_service } }
+    environment:
+      <<: *service-env
+      SERVICE_NAME: issue-service
+      UPLOAD_DIR: /data/uploads
+    volumes:
+      - uploads:/data/uploads
+
+  agent-service:
+    <<: *service
+    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: agent_service } }
+    environment:
+      <<: *service-env
+      SERVICE_NAME: agent-service
+    depends_on:
+      postgres:
+        condition: service_healthy   # conversation memory (LangGraph checkpointer)
+      issue-service:
+        condition: service_started
+
+  analytics-service:
+    <<: *service
+    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: analytics_service } }
+    environment:
+      <<: *service-env
+      SERVICE_NAME: analytics-service
+    depends_on:
+      issue-service:
+        condition: service_healthy
+
+  web:
+    build: { context: ./frontend }
+    restart: unless-stopped
+    ports:
+      - "${AASHA_PORT:-3000}:3000"
+    depends_on:
+      - user-service
+      - issue-service
+      - agent-service
+      - analytics-service
+
+volumes:
+  pgdata:
+  uploads:
