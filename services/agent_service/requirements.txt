@@ -1,0 +1,8 @@
+langgraph>=1.0,<2
+rapidfuzz>=3.9,<4
+langchain-core>=1.0,<2
+langchain-google-genai>=4,<5
+langchain-openai>=1,<2
+langchain-anthropic>=1,<2
+langgraph-checkpoint-postgres>=3,<4
+psycopg[binary,pool]>=3.2,<4

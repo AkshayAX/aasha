@@ -1,0 +1,162 @@
+"""Reference data. Categories carry the per-type dedup radius / time window / deletion window.
+
+Areas and officers are DEMO data: coordinates are approximate locality centroids and every
+officer name, email and phone number is fictional.
+"""
+
+CATEGORIES = [
+    # id, names per language, icon, department, radius_m, window_days, delete_hours, keywords (en/kn/hi + romanised)
+    ("road_damage", {"en": "Potholes & road damage", "kn": "ರಸ್ತೆ ಗುಂಡಿ / ಹಾನಿ", "hi": "गड्ढे और सड़क क्षति"},
+     "🕳️", "Roads & Infrastructure", 30, 30, 24,
+     ["pothole", "potholes", "road", "crack", "broken road", "speed breaker", "footpath",
+      "ರಸ್ತೆ", "ಗುಂಡಿ", "ಹೊಂಡ", "ಹಳ್ಳ", "ಫುಟ್‌ಪಾತ್", "gundi", "raste",
+      "गड्ढा", "गड्ढे", "सड़क", "रास्ता", "फुटपाथ", "gaddha", "sadak"]),
+    ("garbage", {"en": "Garbage & waste", "kn": "ಕಸ / ತ್ಯಾಜ್ಯ", "hi": "कचरा और गंदगी"},
+     "🗑️", "Solid Waste Management", 75, 14, 12,
+     ["garbage", "trash", "waste", "dump", "dumping", "dumped", "litter", "littering", "rubbish",
+      "smell", "bin", "plastic", "filth", "dirty", "pollution", "throwing",
+      "ಕಸ", "ತ್ಯಾಜ್ಯ", "ಕಸದ", "ದುರ್ವಾಸನೆ", "ಮಾಲಿನ್ಯ", "ಕೊಳಕು", "ಗಲೀಜು", "ಎಸೆಯು", "ಎಸೆದ",
+      "ಪ್ಲಾಸ್ಟಿಕ್", "ಕಸದ ರಾಶಿ", "kasa",
+      "कचरा", "कूड़ा", "गंदगी", "बदबू", "प्रदूषण", "फेंक", "प्लास्टिक", "ढेर", "kachra", "kooda"]),
+    ("streetlight", {"en": "Streetlight not working", "kn": "ಬೀದಿ ದೀಪ", "hi": "स्ट्रीट लाइट खराब"},
+     "💡", "Electrical", 40, 30, 24,
+     ["streetlight", "street light", "lamp", "light", "dark", "bulb",
+      "ದೀಪ", "ಬೀದಿ ದೀಪ", "ಬೆಳಕು", "ಕತ್ತಲು", "light illa",
+      "बत्ती", "लाइट", "खंभा", "अंधेरा", "andhera"]),
+    ("drainage", {"en": "Drainage & sewage", "kn": "ಚರಂಡಿ / ಒಳಚರಂಡಿ", "hi": "नाली और सीवर"},
+     "🌊", "Water Supply & Sewerage", 60, 21, 24,
+     ["drain", "drainage", "sewage", "sewer", "overflow", "manhole", "flooding", "waterlogging",
+      "ಚರಂಡಿ", "ಒಳಚರಂಡಿ", "ಮ್ಯಾನ್‌ಹೋಲ್", "ಕೊಳಚೆ", "charandi",
+      "नाली", "नाला", "सीवर", "गटर", "जलभराव", "naali", "gutter"]),
+    ("water_supply", {"en": "Water supply / leakage", "kn": "ನೀರು ಪೂರೈಕೆ / ಸೋರಿಕೆ", "hi": "पानी की आपूर्ति / रिसाव"},
+     "🚰", "Water Supply & Sewerage", 100, 7, 12,
+     ["water", "pipe", "leak", "leakage", "tap", "supply", "no water", "contaminated",
+      "ನೀರು", "ಪೈಪ್", "ನಲ್ಲಿ", "ಸೋರಿಕೆ", "neeru",
+      "पानी", "पाइप", "नल", "रिसाव", "लीक", "paani"]),
+    ("fallen_tree", {"en": "Fallen tree / branches", "kn": "ಬಿದ್ದ ಮರ / ಕೊಂಬೆ", "hi": "गिरा हुआ पेड़ / डाल"},
+     "🌳", "Forest & Horticulture", 30, 7, 6,
+     ["tree", "branch", "fallen", "ಮರ", "ಕೊಂಬೆ", "mara", "पेड़", "डाल", "टहनी", "ped"]),
+    ("stray_animals", {"en": "Stray animals", "kn": "ಬೀದಿ ಪ್ರಾಣಿಗಳು", "hi": "आवारा पशु"},
+     "🐕", "Animal Husbandry", 150, 14, 12,
+     ["dog", "dogs", "stray", "cattle", "cow", "monkey", "ನಾಯಿ", "ದನ", "ಹಸು", "ಕೋತಿ", "nayi",
+      "कुत्ते", "कुत्ता", "आवारा", "गाय", "बंदर", "kutte"]),
+    ("other", {"en": "Other civic issue", "kn": "ಇತರೆ ನಾಗರಿಕ ಸಮಸ್ಯೆ", "hi": "अन्य नागरिक समस्या"},
+     "📌", "General Administration", 25, 7, 24, []),
+]
+
+# name, city, district, state, lat, lng
+AREAS = [
+    ("Kengeri", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9177, 77.4838),
+    ("Jayanagar", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9250, 77.5938),
+    ("Koramangala", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9352, 77.6245),
+    ("Indiranagar", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9784, 77.6408),
+    ("Whitefield", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9698, 77.7500),
+    ("Malleshwaram", "Bengaluru", "Bengaluru Urban", "Karnataka", 13.0031, 77.5643),
+    ("Rajajinagar", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9915, 77.5520),
+    ("Basavanagudi", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9416, 77.5754),
+    ("HSR Layout", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9116, 77.6474),
+    ("BTM Layout", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9166, 77.6101),
+    ("Yelahanka", "Bengaluru", "Bengaluru Urban", "Karnataka", 13.1007, 77.5963),
+    ("Hebbal", "Bengaluru", "Bengaluru Urban", "Karnataka", 13.0358, 77.5970),
+    ("Marathahalli", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9591, 77.6974),
+    ("Electronic City", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.8452, 77.6602),
+    ("Banashankari", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9255, 77.5468),
+    ("JP Nagar", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9063, 77.5857),
+    ("Vijayanagar", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9719, 77.5300),
+    ("Yeshwanthpur", "Bengaluru", "Bengaluru Urban", "Karnataka", 13.0280, 77.5409),
+    ("MG Road", "Bengaluru", "Bengaluru Urban", "Karnataka", 12.9756, 77.6050),
+    ("Devanahalli", "Devanahalli", "Bengaluru Rural", "Karnataka", 13.2437, 77.7172),
+    ("Mysuru City", "Mysuru", "Mysuru", "Karnataka", 12.2958, 76.6394),
+    ("Mangaluru City", "Mangaluru", "Dakshina Kannada", "Karnataka", 12.9141, 74.8560),
+    ("Hubballi", "Hubballi-Dharwad", "Dharwad", "Karnataka", 15.3647, 75.1240),
+    ("Belagavi", "Belagavi", "Belagavi", "Karnataka", 15.8497, 74.4977),
+    ("Chennai Central", "Chennai", "Chennai", "Tamil Nadu", 13.0827, 80.2707),
+    ("Madurai", "Madurai", "Madurai", "Tamil Nadu", 9.9252, 78.1198),
+    ("Indore", "Indore", "Indore", "Madhya Pradesh", 22.7196, 75.8577),
+    ("Patna", "Patna", "Patna", "Bihar", 25.5941, 85.1376),
+    ("Kolkata", "Kolkata", "Kolkata", "West Bengal", 22.5726, 88.3639),
+    ("Mumbai - Andheri", "Mumbai", "Mumbai Suburban", "Maharashtra", 19.1136, 72.8697),
+    ("Pune - Kothrud", "Pune", "Pune", "Maharashtra", 18.5074, 73.8077),
+    ("Hyderabad - Kukatpally", "Hyderabad", "Medchal-Malkajgiri", "Telangana", 17.4849, 78.4138),
+    ("New Delhi - Connaught Place", "New Delhi", "New Delhi", "Delhi", 28.6315, 77.2167),
+]
+
+LOCAL_DESIGNATIONS = {
+    "Roads & Infrastructure": "Assistant Executive Engineer (Roads)",
+    "Solid Waste Management": "Health Inspector (SWM)",
+    "Electrical": "Assistant Engineer (Electrical)",
+    "Water Supply & Sewerage": "Assistant Engineer (Water & Sewerage)",
+}
+HIGHER_DESIGNATION = "Zonal Joint Commissioner"
+DEMO_FIRST = ["Asha", "Manjunath", "Lakshmi", "Prakash", "Shruthi", "Girish", "Nandini", "Suresh"]
+DEMO_LAST = ["Rao", "Gowda", "Hegde", "Shetty", "Murthy", "Kulkarni", "Naik", "Patil"]
+
+# Demo issues: (area, category, title, description, days_ago, reporters(idx into DEMO_USERS),
+#               resolved_votes(idx), lat_off, lng_off, severity)
+DEMO_ISSUES = [
+    ("Kengeri", "road_damage", "Large pothole near Kengeri bus stand",
+     "Deep pothole on the main road next to the bus stand; two-wheelers are swerving into traffic.",
+     12, [0, 1, 2], [], 0.0004, 0.0003, "high"),
+    ("Kengeri", "streetlight", "Streetlights off on Kengeri satellite town road",
+     "Four consecutive lamps are not working; the stretch is completely dark after 7 pm.",
+     5, [0], [], -0.0021, 0.0017, "medium"),
+    ("Jayanagar", "garbage", "Garbage pile at 4th Block market corner",
+     "Mixed waste dumped for a week, stray dogs scattering it on the footpath.",
+     20, [2, 3], [2, 3], 0.0011, -0.0008, "medium"),
+    ("Koramangala", "drainage", "Overflowing drain on 80 Feet Road",
+     "Sewage overflowing on to the road after every rain.", 9, [1, 3], [1], 0.0007, 0.0015, "high"),
+    ("Whitefield", "water_supply", "Pipeline leak wasting drinking water",
+     "Water gushing from a broken pipe near the junction since morning.", 2, [3], [], -0.0006, 0.0009, "high"),
+    ("Malleshwaram", "fallen_tree", "Fallen branch blocking 8th Cross",
+     "A big branch fell during the storm and is blocking half the road.", 30, [2], [2], 0.0002, 0.0005, "medium"),
+    ("HSR Layout", "stray_animals", "Aggressive stray dogs near park gate",
+     "A pack of dogs is chasing children near the park entrance.", 15, [1], [], 0.0014, -0.0004, "medium"),
+    ("Indiranagar", "road_damage", "Broken footpath slabs on 100 Feet Road",
+     "Several slabs are missing; pedestrians are forced on to the road.", 40, [3, 1], [3, 1], -0.0003, 0.0007, "low"),
+    ("Yelahanka", "garbage", "Waste burning near lake", "Garbage being burnt every evening, heavy smoke.",
+     7, [0], [], 0.0009, 0.0012, "high"),
+    ("Mysuru City", "road_damage", "Potholes near the palace road junction",
+     "Series of potholes after the rains.", 18, [2], [], 0.0008, -0.0005, "medium"),
+    ("Mangaluru City", "drainage", "Blocked storm drain causing waterlogging",
+     "Knee-deep water after a short spell of rain.", 25, [1], [1], 0.0003, 0.0003, "high"),
+    ("Chennai Central", "streetlight", "Streetlight flickering near the station",
+     "Flickering lights at the subway entrance.", 10, [3], [], -0.0005, 0.0004, "low"),
+    ("Patna", "garbage", "Garbage overflow at the vegetable market", "Bins overflowing for days.",
+     3, [1], [], 0.0002, -0.0006, "medium"),
+    ("Indore", "water_supply", "No water supply for three days", "Entire lane has had no supply.",
+     6, [3], [3], 0.0004, 0.0002, "high"),
+    ("Kolkata", "drainage", "Open manhole on the main road", "Uncovered manhole; extremely dangerous at night.",
+     4, [2], [], -0.0002, 0.0008, "high"),
+    ("Madurai", "road_damage", "Damaged road near the temple street", "Road surface has crumbled.",
+     22, [0], [0], 0.0006, -0.0003, "medium"),
+]
+
+# How each category is *said* in a sentence (no slashes / labels) - used for natural voice replies.
+CATEGORY_SPOKEN = {
+    "road_damage": {"en": "pothole", "kn": "ರಸ್ತೆ ಗುಂಡಿ", "hi": "सड़क का गड्ढा"},
+    "garbage": {"en": "garbage problem", "kn": "ಕಸದ ಸಮಸ್ಯೆ", "hi": "कचरे की समस्या"},
+    "streetlight": {"en": "streetlight problem", "kn": "ಬೀದಿ ದೀಪದ ಸಮಸ್ಯೆ", "hi": "स्ट्रीट लाइट की समस्या"},
+    "drainage": {"en": "drainage problem", "kn": "ಚರಂಡಿ ಸಮಸ್ಯೆ", "hi": "नाली की समस्या"},
+    "water_supply": {"en": "water supply problem", "kn": "ನೀರಿನ ಸಮಸ್ಯೆ", "hi": "पानी की समस्या"},
+    "fallen_tree": {"en": "fallen tree", "kn": "ಬಿದ್ದ ಮರ", "hi": "गिरा हुआ पेड़"},
+    "stray_animals": {"en": "stray animal problem", "kn": "ಬೀದಿ ಪ್ರಾಣಿಗಳ ಸಮಸ್ಯೆ", "hi": "आवारा पशुओं की समस्या"},
+    "other": {"en": "civic issue", "kn": "ನಾಗರಿಕ ಸಮಸ್ಯೆ", "hi": "नागरिक समस्या"},
+}
+
+# Area names in local scripts so the voice pronounces them naturally (kn, hi).
+AREA_NAMES = {
+    "Kengeri": ("ಕೆಂಗೇರಿ", "केंगेरी"), "Jayanagar": ("ಜಯನಗರ", "जयनगर"), "Koramangala": ("ಕೋರಮಂಗಲ", "कोरमंगला"),
+    "Indiranagar": ("ಇಂದಿರಾನಗರ", "इंदिरानगर"), "Whitefield": ("ವೈಟ್‌ಫೀಲ್ಡ್", "व्हाइटफ़ील्ड"),
+    "Malleshwaram": ("ಮಲ್ಲೇಶ್ವರಂ", "मल्लेश्वरम"), "Rajajinagar": ("ರಾಜಾಜಿನಗರ", "राजाजीनगर"),
+    "Basavanagudi": ("ಬಸವನಗುಡಿ", "बसवनगुडी"), "HSR Layout": ("ಎಚ್‌ಎಸ್‌ಆರ್ ಲೇಔಟ್", "एचएसआर लेआउट"),
+    "BTM Layout": ("ಬಿಟಿಎಂ ಲೇಔಟ್", "बीटीएम लेआउट"), "Yelahanka": ("ಯಲಹಂಕ", "येलहंका"), "Hebbal": ("ಹೆಬ್ಬಾಳ", "हेब्बाल"),
+    "Marathahalli": ("ಮಾರತ್ತಹಳ್ಳಿ", "मराठहल्ली"), "Electronic City": ("ಎಲೆಕ್ಟ್ರಾನಿಕ್ ಸಿಟಿ", "इलेक्ट्रॉनिक सिटी"),
+    "Banashankari": ("ಬನಶಂಕರಿ", "बनशंकरी"), "JP Nagar": ("ಜೆಪಿ ನಗರ", "जेपी नगर"), "Vijayanagar": ("ವಿಜಯನಗರ", "विजयनगर"),
+    "Yeshwanthpur": ("ಯಶವಂತಪುರ", "यशवंतपुर"), "MG Road": ("ಎಂಜಿ ರಸ್ತೆ", "एमजी रोड"),
+    "Devanahalli": ("ದೇವನಹಳ್ಳಿ", "देवनहल्ली"), "Mysuru City": ("ಮೈಸೂರು", "मैसूरु"), "Mangaluru City": ("ಮಂಗಳೂರು", "मंगलुरु"),
+    "Hubballi": ("ಹುಬ್ಬಳ್ಳಿ", "हुब्बल्ली"), "Belagavi": ("ಬೆಳಗಾವಿ", "बेलगावी"), "Chennai Central": ("ಚೆನ್ನೈ", "चेन्नई"),
+    "Madurai": ("ಮಧುರೈ", "मदुरै"), "Indore": ("ಇಂದೋರ್", "इंदौर"), "Patna": ("ಪಾಟ್ನಾ", "पटना"),
+    "Kolkata": ("ಕೋಲ್ಕತ್ತಾ", "कोलकाता"), "Mumbai - Andheri": ("ಅಂಧೇರಿ", "अंधेरी"), "Pune - Kothrud": ("ಕೋಥ್ರುಡ್", "कोथरूड"),
+    "Hyderabad - Kukatpally": ("ಕೂಕಟ್‌ಪಲ್ಲಿ", "कुकटपल्ली"),
+    "New Delhi - Connaught Place": ("ಕನಾಟ್ ಪ್ಲೇಸ್", "कनॉट प्लेस"),
+}
