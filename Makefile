@@ -1,6 +1,6 @@
 # Common developer tasks. Everything runs in Docker: no local Python or Node toolchain needed.
 TEST_COMPOSE := docker compose -f docker-compose.test.yml
-SUITES := user-tests issue-tests agent-tests analytics-tests
+SUITES := user-tests issue-tests agent-tests analytics-tests funds-tests
 
 .PHONY: up down logs test lint migrate revision boundaries boundaries-status directory web-check
 
@@ -25,6 +25,7 @@ lint:          ## ruff on all backend code
 migrate:       ## apply database migrations (runs automatically on `make up`)
 	docker compose run --rm user-migrate python -m app.cli migrate
 	docker compose run --rm issue-migrate python -m app.cli migrate
+	docker compose run --rm funds-migrate python -m app.cli migrate
 
 revision:      ## new migration from model changes: make revision SERVICE=issue MSG="add officer replies"
 	docker compose run --rm $(SERVICE)-migrate python -m app.cli revision "$(MSG)"

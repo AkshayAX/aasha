@@ -38,11 +38,13 @@ async def test_login_requires_registration(client):
 async def test_wrong_otp_is_counted_and_locks_out(register, client):
     await register()
     await client.post("/api/users/auth/login", json={"phone": "9876543210"})
-    for _ in range(5):
+    for _ in range(2):
         r = await client.post("/api/users/auth/verify", json={"phone": "9876543210", "code": "000000"})
         assert r.status_code == 400
+    r = await client.post("/api/users/auth/verify", json={"phone": "9876543210", "code": "000000"})
+    assert r.status_code == 429  # third wrong code burns the challenge
     r = await client.post("/api/users/auth/verify", json={"phone": "9876543210", "code": "123456"})
-    assert r.status_code == 429  # even the right code is refused after too many attempts
+    assert r.status_code == 400  # even the right code is refused now: a new one must be requested
 
 
 async def test_otp_is_single_use(register, client):

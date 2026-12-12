@@ -55,8 +55,11 @@ class VerifyIn(PhoneIn):
 
 class OtpSentOut(BaseModel):
     sent: bool = True
-    provider: str
-    demo_code: str | None = None  # only for the mock provider
+    provider: str                  # sns | test | mock | log
+    masked_phone: str
+    expires_in: int                # seconds
+    resend_after: int              # seconds before another code may be requested
+    demo_code: str | None = None   # development only (mock provider, demo test numbers)
 
 
 class PublicUserOut(BaseModel):
@@ -88,9 +91,3 @@ class MePatch(BaseModel):
     @classmethod
     def _lang(cls, v: str | None) -> str | None:
         return validate_language(v) if v is not None else None
-
-
-class ReputationIn(BaseModel):
-    delta: int = Field(ge=-100, le=100)
-    reason: str = Field(max_length=64)
-    ref: str | None = None

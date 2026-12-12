@@ -42,7 +42,7 @@ async def seed() -> None:
             if existing is None:
                 session.add(User(
                     id=u["id"], phone=u["phone"], real_name=u["real_name"], nickname=u["nickname"],
-                    nickname_key=u["nickname"].lower(), preferred_language=u["language"], reputation=20,
+                    nickname_key=u["nickname"].lower(), preferred_language=u["language"], reputation=0,
                     role="admin" if u.get("admin") else "citizen",
                 ))
         await session.commit()

@@ -102,6 +102,7 @@ const UI_PATHS = {
   people: <><circle cx="9" cy="8.5" r="3" /><path d="M3.5 19.5c.6-3 2.8-4.7 5.5-4.7s4.9 1.7 5.5 4.7" /><path d="M16 5.8a3 3 0 0 1 0 5.6M17.5 14.9c1.6.6 2.7 2.2 3 4.6" /></>,
   flag: <><path d="M5.5 21V4" /><path d="M5.5 4.5h11l-2 3.7 2 3.8h-11" /></>,
   sparkle: <path d="M12 4v4M12 16v4M4 12h4M16 12h4" />,
+  heart: <path d="M12 20s-7.5-4.6-7.5-10A4.3 4.3 0 0 1 12 7.6 4.3 4.3 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z" />,
 } as const;
 
 export type IconName = keyof typeof UI_PATHS;

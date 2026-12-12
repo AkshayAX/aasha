@@ -42,6 +42,7 @@ jobs:
         run: |
           curl -fsS localhost:3000/ > /dev/null
           curl -fsS localhost:3000/api/issues/categories | grep -q road_damage
+          curl -fsS localhost:3000/api/funds/ledger | grep -q totals
           curl -fsS localhost:3000/api/analytics/summary | grep -q issues
           curl -fsS localhost:3000/api/agent/config | grep -q '"provider"'
       - if: failure()

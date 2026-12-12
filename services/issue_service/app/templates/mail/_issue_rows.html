@@ -1,0 +1,29 @@
+{% for r in rows %}
+<tr><td style="padding:12px 0;border-bottom:1px solid #e4dfd3;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+    {% if r.photo %}
+    <td width="84" valign="top" style="padding-right:12px;">
+      <a href="{{ r.link }}"><img src="{{ r.photo }}" width="84" height="84" alt="Photo of {{ r.code }}"
+        style="display:block;width:84px;height:84px;object-fit:cover;border:1px solid #e4dfd3;"></a>
+    </td>
+    {% endif %}
+    <td valign="top" style="font-size:14px;line-height:1.45;">
+      <div>
+        {% if r.new %}<span style="background:#233d6b;color:#fff;font-size:11px;font-weight:bold;padding:1px 5px;">NEW</span> {% endif %}
+        <a href="{{ r.link }}" style="color:#1c1a16;font-weight:bold;text-decoration:none;">{{ r.title }}</a>
+      </div>
+      <div style="color:#625d53;font-size:13px;">{{ r.category }} · {{ r.ward }} · {{ r.address }}</div>
+      <div style="font-size:13px;margin-top:3px;">
+        <span style="color:{% if r.days_open > 30 %}#b3352d{% else %}#9a5d0b{% endif %};font-weight:bold;">{{ r.days_open }} day{{ '' if r.days_open == 1 else 's' }} open</span>
+        · {{ r.citizens }} citizen{{ '' if r.citizens == 1 else 's' }} reported{% if r.reopened %} · reopened {{ r.reopened }}×{% endif %}
+        · reported {{ r.reported }}
+      </div>
+      <div style="font-size:12px;margin-top:4px;">
+        <a href="{{ r.link }}" style="color:#233d6b;">{{ r.code }}</a> ·
+        <a href="{{ r.map }}" style="color:#233d6b;">map</a>{% if r.photo_link and not r.photo %} ·
+        <a href="{{ r.photo_link }}" style="color:#233d6b;">photo</a>{% endif %}
+      </div>
+    </td>
+  </tr></table>
+</td></tr>
+{% endfor %}

@@ -1,0 +1,28 @@
+{% extends "_base.html" %}
+{% block title %}Daily complaints · {{ office }}{% endblock %}
+{% block preheader %}{{ total }} open, {{ new }} new in the last 24 hours, {{ over_30 }} pending over 30 days.{% endblock %}
+{% block kicker %}Daily complaint digest · {{ period_label }}{% endblock %}
+{% block body %}
+<tr><td style="padding:14px 24px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+    {% for label, value, color in [("Open", total, "#1c1a16"), ("New today", new, "#233d6b"), ("Over 30 days", over_30, "#b3352d"), ("Citizens", citizens, "#9a5d0b")] %}
+    <td width="25%" style="padding:10px 8px;border:1px solid #e4dfd3;background:#ffffff;text-align:center;">
+      <div style="font-size:24px;font-weight:bold;color:{{ color }};">{{ value }}</div>
+      <div style="font-size:12px;color:#625d53;">{{ label }}</div>
+    </td>
+    {% endfor %}
+  </tr></table>
+  <p style="font-size:14px;line-height:1.5;margin:14px 0 0;">
+    These complaints in your area are waiting for action. New ones are first, then the longest pending.
+    {% if oldest > 30 %}The oldest has been open for <strong>{{ oldest }} days</strong>.{% endif %}
+  </p>
+</td></tr>
+<tr><td style="padding:0 24px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+    {% include "_issue_rows.html" %}
+  </table>
+  {% if total > rows|length %}
+  <p style="font-size:13px;color:#625d53;">Showing {{ rows|length }} of {{ total }}. All {{ total }} are in the attached CSV.</p>
+  {% endif %}
+</td></tr>
+{% endblock %}

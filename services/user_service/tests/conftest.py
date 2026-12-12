@@ -12,6 +12,7 @@ DATABASE_URL = create_database("user")
 os.environ["DATABASE_URL"] = DATABASE_URL
 os.environ["OTP_PROVIDER"] = "mock"
 os.environ["OTP_MOCK_CODE"] = "123456"
+os.environ["OTP_RESEND_SECONDS"] = "0"   # the cooldown has its own test
 
 from aasha_common.migrations import upgrade  # noqa: E402
 
@@ -27,7 +28,8 @@ def pytest_sessionfinish(session, exitstatus):
 
 @pytest.fixture(autouse=True)
 async def clean_db():
-    await truncate_all(db.engine, ["reputation_events", "otp_challenges", "users"])
+    await truncate_all(db.engine, ["user_badges", "points_ledger", "issue_reports", "processed_events",
+                                    "reputation_events", "otp_sends", "otp_challenges", "users"])
     yield
     await db.engine.dispose()  # connections are bound to this test's event loop
 

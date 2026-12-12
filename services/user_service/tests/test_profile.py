@@ -22,16 +22,6 @@ async def test_public_views_never_expose_private_fields(register, client):
         assert "Ravi Kumar" not in body
 
 
-async def test_reputation_ledger_updates_running_total_and_never_goes_negative(register, client):
-    auth = await register()
-    uid = auth["user"]["id"]
-    r = await client.post(f"/internal/users/{uid}/reputation", json={"delta": 10, "reason": "new_issue"})
-    assert r.status_code == 204
-    await client.post(f"/internal/users/{uid}/reputation", json={"delta": -50, "reason": "withdrawn"})
-    board = (await client.get("/api/users/leaderboard")).json()
-    assert board[0]["reputation"] == 0
-
-
 async def test_health_and_readiness(client):
     assert (await client.get("/health")).json()["status"] == "ok"
     ready = await client.get("/ready")

@@ -1,9 +1,11 @@
 scope,category_id,department,agency_code,note
-GBA,road_damage,roads,,
-GBA,garbage,swm,,
-GBA,streetlight,electrical,,
+*,road_damage,roads,,
+*,garbage,swm,,
+*,streetlight,electrical,,
+*,drainage,swd,,
+*,water_supply,water,,"Defaults to the city's or town's own water engineers; cities with a separate water board override this"
+*,fallen_tree,forest,,
+*,stray_animals,animal_husbandry,,
+*,other,general,,
+GBA,water_supply,water,BWSSB,"Bengaluru: water supply and sewer lines are BWSSB's"
 GBA,drainage,swd,,"Storm-water drains are the corporation's; a sewage line is BWSSB's and is forwarded by the zone"
-GBA,water_supply,water,BWSSB,
-GBA,fallen_tree,forest,,
-GBA,stray_animals,animal_husbandry,,
-GBA,other,general,,

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Api } from "../api/client";
 import { LanguageNote } from "../components/common";
+import { Leaderboard, MyRewards } from "../components/Rewards";
 import { Icon } from "../components/icons";
 import { useApp } from "../state/AppContext";
 import { browserHasVoice, browserSttSupported, chosenBrowserVoice, onVoicesChanged, pickVoice, setBrowserVoice, speak, voiceGender, voicesFor } from "../voice/speech";
@@ -15,13 +15,8 @@ const ENGINE_LABEL: Record<string, string> = {
 
 export default function Profile() {
   const { t, user, setSession, lang, setLang, voice, setVoice, config, languages } = useApp();
-  const [board, setBoard] = useState<{ nickname: string; reputation: number }[]>([]);
   const [, voicesLoaded] = useState(0);
   useEffect(() => onVoicesChanged(() => voicesLoaded((n) => n + 1)), []);
-
-  useEffect(() => {
-    Api.leaderboard().then(setBoard).catch(() => undefined);
-  }, [user]);
 
   return (
     <section className="stack">
@@ -32,7 +27,6 @@ export default function Profile() {
             <h2>@{user.nickname}</h2>
             <p className="muted small">{user.real_name} · {user.phone} ({lang === "kn" ? "ಖಾಸಗಿ" : "private"})</p>
             <p><strong className="figure">{user.reputation}</strong> {t("reputation")}</p>
-            <p className="muted small">+10 new issue · +5 confirming one · +2 verifying its status</p>
           </div>
           {user.role === "admin" && <Link className="btn small" to="/admin"><Icon name="lock" size={16} /> Admin</Link>}
           <button className="btn ghost small" onClick={() => setSession(null, null)}>{t("logout")}</button>
@@ -42,6 +36,8 @@ export default function Profile() {
           <Link className="btn primary" to="/login">{t("login")} / {t("register")}</Link>
         </div>
       )}
+
+      {user && <MyRewards />}
 
       <div className="card stack">
         <h3 style={{ margin: 0 }}>{t("voiceSettings")}</h3>
@@ -87,22 +83,7 @@ export default function Profile() {
         )}
       </div>
 
-      {board.length > 0 && (
-        <div className="card">
-          <h3 style={{ marginTop: 0 }}>{t("leaderboard")}</h3>
-          <table className="board">
-            <tbody>
-              {board.map((b, i) => (
-                <tr key={b.nickname} className={b.nickname === user?.nickname ? "me" : ""}>
-                  <td>{i + 1}</td>
-                  <td>@{b.nickname}</td>
-                  <td>{b.reputation}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      <Leaderboard />
     </section>
   );
 }

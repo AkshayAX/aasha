@@ -1,0 +1,24 @@
+Aasha · Monthly accountability record · {{ period_label }}
+{% if demo %}
+DEMO MAIL: the recipient is a placeholder, not a real officer.
+{% endif %}
+
+To: {{ post }}{% if holder %}, {{ holder }}{% endif %}, {{ office }}
+
+Opened: {{ opened }} · Resolved: {{ resolved }} · Still pending: {{ pending }} · Median days to fix: {{ median_fix if median_fix is not none else "-" }}
+
+By ward (opened / resolved / pending / oldest days):
+{% for w in wards %}
+  {{ w.ward }}: {{ w.opened }} / {{ w.resolved }} / {{ w.pending }} / {{ w.oldest or "-" }}
+{% endfor %}
+{% if rows %}
+
+Longest pending:
+{% for r in rows %}
+{{ loop.index }}. {{ r.title }} ({{ r.code }}), {{ r.ward }}: {{ r.days_open }} days open
+   {{ r.link }}
+{% endfor %}
+{% endif %}
+
+Public records: {{ dashboard }}. Citizens' names and phone numbers are not shared.
+If this post is not yours, reply to this mail so the directory can be corrected.

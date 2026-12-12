@@ -9,6 +9,8 @@ import { AppProvider } from "./state/AppContext";
 const MyIssues = lazy(() => import("./pages/MyIssues"));
 const IssueDetail = lazy(() => import("./pages/IssueDetail"));
 const Admin = lazy(() => import("./pages/Admin"));
+const Support = lazy(() => import("./pages/Support"));
+const Transparency = lazy(() => import("./pages/Transparency"));
 const Explore = lazy(() => import("./pages/Explore"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Profile = lazy(() => import("./pages/Profile"));
@@ -30,6 +32,8 @@ export default function App() {
               <Route path="me" element={<Profile />} />
               <Route path="login" element={<Login />} />
               <Route path="admin" element={<Admin />} />
+              <Route path="support" element={<Support />} />
+              <Route path="transparency" element={<Transparency />} />
               <Route path="*" element={<p className="muted">Page not found.</p>} />
             </Route>
           </Routes>

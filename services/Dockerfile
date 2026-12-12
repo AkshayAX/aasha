@@ -42,7 +42,7 @@ ENV ENVIRONMENT=test
 CMD ["pytest"]
 
 FROM base AS runtime
-RUN useradd --create-home --uid 1000 aasha && mkdir -p /data/uploads && chown -R aasha /data
+RUN useradd --create-home --uid 1000 aasha && mkdir -p /data/uploads /data/mail-outbox && chown -R aasha /data
 USER aasha
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=5 \

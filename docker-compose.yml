@@ -81,6 +81,29 @@ services:
       UPLOAD_DIR: /data/uploads
     volumes:
       - uploads:/data/uploads
+      - mail-outbox:/data/mail-outbox
+
+  # Background worker: relays domain events to user-service (points and badges), builds digests when due and
+  # sends queued mail (MAIL_TRANSPORT, default: .eml files in the mail-outbox volume, nothing sent).
+  # Safe to run more than one: the relay takes a lock, digest periods are claimed once, mail rows are locked.
+  issue-worker:
+    <<: *service
+    image: aasha/issue-service:local
+    pull_policy: never
+    command: ["python", "-m", "app.cli", "worker"]
+    healthcheck: { disable: true }
+    depends_on:
+      issue-service:
+        condition: service_healthy
+      user-service:
+        condition: service_healthy
+    environment:
+      <<: *service-env
+      SERVICE_NAME: issue-worker
+      UPLOAD_DIR: /data/uploads
+    volumes:
+      - uploads:/data/uploads:ro
+      - mail-outbox:/data/mail-outbox
 
   agent-service:
     <<: *service
@@ -106,6 +129,25 @@ services:
       issue-service:
         condition: service_healthy
 
+  # Donations and the public spending ledger. FUNDS_PROVIDER=demo (default, development only) simulates payments;
+  # razorpay needs RAZORPAY_KEY_ID / RAZORPAY_KEY_SECRET / RAZORPAY_WEBHOOK_SECRET.
+  funds-migrate:
+    <<: *job
+    image: aasha/funds-service:local   # built by funds-service below
+    pull_policy: never
+    command: ["python", "-m", "app.cli", "bootstrap"]
+
+  funds-service:
+    <<: *service
+    image: aasha/funds-service:local
+    build: { context: ./services, target: runtime, args: { SERVICE: funds_service } }
+    depends_on:
+      funds-migrate:
+        condition: service_completed_successfully
+    environment:
+      <<: *service-env
+      SERVICE_NAME: funds-service
+
   web:
     build: { context: ./frontend }
     restart: unless-stopped
@@ -116,8 +158,10 @@ services:
       - issue-service
       - agent-service
       - analytics-service
+      - funds-service
 
 volumes:
   pgdata:
   uploads:
   boundaries:
+  mail-outbox:

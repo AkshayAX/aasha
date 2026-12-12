@@ -10,6 +10,7 @@ from datetime import date, datetime
 from geoalchemy2 import Geometry
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -69,7 +70,9 @@ class BoundaryDataset(Base):
     """One imported version of a boundary file (see app/boundaries.py). Old versions are kept, not overwritten."""
 
     __tablename__ = "boundary_datasets"
-    __table_args__ = (UniqueConstraint("key", "sha256", name="uq_boundary_datasets_key_sha256"),)
+    # one row per (file, state selection): loading the same file for more states is a new version
+    __table_args__ = (UniqueConstraint("key", "sha256", "states", name="uq_boundary_datasets_key_sha256_states",
+                                       postgresql_nulls_not_distinct=True),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     key: Mapped[str] = mapped_column(String(64), index=True)       # registry key, e.g. gba_wards_2025
@@ -79,6 +82,7 @@ class BoundaryDataset(Base):
     licence: Mapped[str] = mapped_column(String(64))
     attribution: Mapped[str] = mapped_column(String(255))
     sha256: Mapped[str] = mapped_column(String(64))
+    states: Mapped[str | None] = mapped_column(Text)                 # LGD state codes loaded; NULL = all states
     feature_count: Mapped[int] = mapped_column(Integer, default=0)
     imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # replaced by a newer version
@@ -119,10 +123,12 @@ class Agency(Base):
     __tablename__ = "agencies"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True)        # GBA, GBA-5, BWSSB
+    code: Mapped[str] = mapped_column(String(64), unique=True)        # IN-29, ULB-802345, GBA-5, BWSSB
     name: Mapped[str] = mapped_column(String(160))
-    kind: Mapped[str] = mapped_column(String(24))                      # authority | city_corporation | utility
-    parent_code: Mapped[str | None] = mapped_column(String(32))
+    # state | district | authority | city_corporation | municipality | utility
+    kind: Mapped[str] = mapped_column(String(24))
+    parent_code: Mapped[str | None] = mapped_column(String(64))
+    state_code: Mapped[str | None] = mapped_column(String(4), index=True)
     website: Mapped[str | None] = mapped_column(String(255))
     helpline: Mapped[str | None] = mapped_column(String(32))
     source_url: Mapped[str | None] = mapped_column(String(512))
@@ -135,9 +141,10 @@ class Office(Base):
     __tablename__ = "offices"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    code: Mapped[str] = mapped_column(String(80), unique=True)        # GBA-5, GBA-5/Z/kengeri, GBA-5/W/21
+    code: Mapped[str] = mapped_column(String(120), unique=True)       # ULB-802345/W/12, GBA-5/Z/kengeri, IN-29
     agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id"), index=True)
-    kind: Mapped[str] = mapped_column(String(16))                      # corporation | zone | ward | agency
+    # ward | zone | corporation | municipality | agency | district | state
+    kind: Mapped[str] = mapped_column(String(16))
     name: Mapped[str] = mapped_column(String(160))
     names: Mapped[dict | None] = mapped_column(JSON)
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("offices.id"))
@@ -164,6 +171,7 @@ class Position(Base):
     code: Mapped[str] = mapped_column(String(120), unique=True)       # GBA-5/W/21/ae_works
     office_id: Mapped[int] = mapped_column(ForeignKey("offices.id", ondelete="CASCADE"), index=True)
     role: Mapped[str] = mapped_column(String(40))
+    rank: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # order within an office
     department: Mapped[str] = mapped_column(String(24), index=True)   # roads | swm | swd | electrical | ...
     title: Mapped[str] = mapped_column(String(120))
     active: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -188,10 +196,11 @@ class RoutingRule(Base):
     __table_args__ = (UniqueConstraint("scope", "category_id", name="uq_routing_scope_category"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    scope: Mapped[str] = mapped_column(String(32))                     # agency code or its parent (GBA)
+    # most specific wins: an agency (GBA-5, BWSSB), its parent (GBA), a state (IN-29), then * (all of India)
+    scope: Mapped[str] = mapped_column(String(64))
     category_id: Mapped[str] = mapped_column(ForeignKey("categories.id"))
     department: Mapped[str] = mapped_column(String(24))
-    agency_code: Mapped[str | None] = mapped_column(String(32))
+    agency_code: Mapped[str | None] = mapped_column(String(64))
     note: Mapped[str | None] = mapped_column(String(255))
 
 
@@ -300,3 +309,68 @@ class IssueEvent(Base):
     user_nick: Mapped[str | None] = mapped_column(String(32))
     meta: Mapped[dict | None] = mapped_column(JSON)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OutboundMail(Base):
+    """Transactional outbox for mail. A digest is rendered once and stored here, so retries resend exactly the
+    same message; `idempotency_key` (kind:period:post) makes re-running a schedule harmless."""
+    __tablename__ = "outbound_mails"
+    __table_args__ = (Index("ix_outbound_mails_due", "status", "next_attempt_at"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    idempotency_key: Mapped[str] = mapped_column(String(200), unique=True)
+    kind: Mapped[str] = mapped_column(String(24))                  # digest_daily | digest_monthly
+    period: Mapped[str] = mapped_column(String(10))                # 2026-12-12 | 2026-11
+    position_code: Mapped[str | None] = mapped_column(String(120), index=True)
+    to_email: Mapped[str] = mapped_column(String(254))
+    contact_status: Mapped[str] = mapped_column(String(12))        # verified | demo (never unverified)
+    subject: Mapped[str] = mapped_column(String(300))
+    html: Mapped[str] = mapped_column(Text)
+    text_body: Mapped[str] = mapped_column(Text)
+    attachments: Mapped[list] = mapped_column(JSON, default=list)  # [{filename, content_type, content}] (text)
+    inline_images: Mapped[list] = mapped_column(JSON, default=list)  # [{cid, url}] resolved from storage at send
+    issue_count: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="queued")  # queued | sent | failed | cancelled
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_error: Mapped[str | None] = mapped_column(Text)
+    transport: Mapped[str | None] = mapped_column(String(12))
+    provider_message_id: Mapped[str | None] = mapped_column(String(200))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class DigestRun(Base):
+    """One build of the daily or monthly digest. Unique per (kind, period, run): the scheduler builds each
+    period once no matter how many workers run; an admin re-send is a new run number."""
+    __tablename__ = "digest_runs"
+    __table_args__ = (UniqueConstraint("kind", "period", "run", name="uq_digest_runs_kind_period_run"),)
+
+    id: Mapped[int] = mapped_column(Integer, Identity(), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(24))
+    period: Mapped[str] = mapped_column(String(10))
+    run: Mapped[int] = mapped_column(Integer, default=1)
+    actor: Mapped[str] = mapped_column(String(80), default="scheduler")
+    built_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    mails: Mapped[int] = mapped_column(Integer, default=0)
+    issues: Mapped[int] = mapped_column(Integer, default=0)
+    held: Mapped[dict] = mapped_column(JSON, default=dict)   # complaints with no deliverable recipient, by reason
+
+
+class OutboxEvent(Base):
+    """Transactional outbox: domain events written in the same transaction as the change they describe, then
+    relayed to other services (at least once; consumers dedupe by id). Never edited except delivery bookkeeping."""
+    __tablename__ = "outbox_events"
+    __table_args__ = (Index("ix_outbox_events_pending", "published_at", "seq"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    seq: Mapped[int] = mapped_column(BigInteger, Identity(), unique=True)   # delivery order
+    type: Mapped[str] = mapped_column(String(48))                 # report.created | issue.resolved | ...
+    aggregate_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)   # the issue
+    payload: Mapped[dict] = mapped_column(JSON)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_error: Mapped[str | None] = mapped_column(Text)

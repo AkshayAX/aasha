@@ -1,7 +1,9 @@
 """Responsible-office directory: sync from reference files + resolve who is responsible for an issue.
 
-* Structure (offices and the wards they cover) is GENERATED from the loaded GBA ward layer; posts come from
-  `position_templates.csv`; agencies and default routing from reference files (`sync`).
+* National structure, GENERATED: a state office per state, a district office per district, and an office for every
+  city / town in the loaded ward layers (corporations also get ward and zone offices); posts come from
+  `position_templates.csv`. City-specific agencies (Bengaluru's corporations, BWSSB) are overrides (`sync`).
+* Routing is layered: national defaults (`*`), overridden per state (IN-29), city authority (GBA) or body.
 * Contacts and routing are DATA owned by admins: the database is the source of truth, changed only through a
   validated upload (CSV) with a dry-run preview and an audit record (`plan_upload` / `apply_upload`).
 * In demo mode, posts nobody has filled in get a generated placeholder (fictional name, demo email).
@@ -21,13 +23,16 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .boundaries import LGD_STATES
 from .models import Agency, Category, DirectoryImport, Issue, Office, OfficeWard, Position, RoutingRule
 
 REFERENCE_DIR = Path(__file__).resolve().parent.parent / "reference" / "directory"
-WARD_DATASET = "gba_wards_2025"          # the layer offices are generated from
-OFFICE_LEVEL = {"ward": 1, "zone": 2, "corporation": 3, "agency": 3}
+# Escalation order: ward -> zone -> city / town (or a utility, or the district for rural areas) -> state
+OFFICE_LEVEL = {"ward": 1, "zone": 2, "corporation": 3, "municipality": 3, "agency": 3, "district": 3, "state": 4}
+NATIONAL = "*"   # routing scope for all of India
 STATUSES = {"verified", "unverified", "demo"}
 DEPARTMENTS = {"roads", "swm", "swd", "electrical", "forest", "animal_husbandry", "water", "general"}
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
@@ -101,106 +106,239 @@ class SyncResult:
         return {"files": self.files, **dict(self.counts)}
 
 
-async def _upsert(session: AsyncSession, model, code: str, **values) -> Any:
-    obj = await session.scalar(select(model).where(model.code == code))
-    if obj is None:
-        obj = model(code=code, **values)
-        session.add(obj)
-    else:
-        for k, v in values.items():
-            setattr(obj, k, v)
-    await session.flush()
-    return obj
+_STATE_ALIASES = {"nctofdelhi": "7", "delhi": "7", "orissa": "21", "pondicherry": "34", "jammukashmir": "1",
+                  "andamannicobar": "35", "dadranagarhaveli": "38", "damananddiu": "38"}
+
+
+def state_code_for(name: str | None) -> str | None:
+    """'Karnataka' / 'NCT of Delhi' / 'TAMIL NADU' -> LGD state code."""
+    if not name:
+        return None
+    key = re.sub(r"[^a-z]", "", name.lower()).replace("and", "")
+    for code, canonical in LGD_STATES.items():
+        if re.sub(r"[^a-z]", "", canonical.lower()).replace("and", "") == key:
+            return code
+    return _STATE_ALIASES.get(key)
+
+
+def state_agency_code(state_code: str) -> str:
+    return f"IN-{state_code}"
+
+
+def district_agency_code(state_code: str, district: str) -> str:
+    return f"DIST-{state_code}-{slug(district)[:40]}"
+
+
+def body_agency_code(body_code: str) -> str:
+    return f"ULB-{body_code}"
+
+
+# "Pune (M Corp.)", "Indore (Imc)", "Greater Hyderabad (Ghmc)", "Nagar Nigam"; but "(Cmc)" / "(Tmc)" are councils
+_CORPORATION = re.compile(
+    r"corp|mahanagar|nagar\s*nigam|\(\s*(?![ct]mc\b)[a-z]{0,3}\.?\s*m\.?\s*c\.?\s*\)|\bm\.?\s*c\.?$", re.I)
+CORPORATION_MIN_WARDS = 50   # source names are inconsistent; big bodies are corporations whatever their name says
+
+
+def infer_body_kind(name: str, ward_count: int) -> str:
+    """corporation | municipality. Inferred from the name and size; body_overrides.csv corrects mistakes."""
+    return "corporation" if _CORPORATION.search(name or "") or ward_count >= CORPORATION_MIN_WARDS else "municipality"
+
+
+_SUFFIXES = {"cmc": "City Municipal Council", "tmc": "Town Municipal Council", "tp": "Town Panchayat",
+             "mc": "Municipal Corporation", "mcorp": "Municipal Corporation", "m": "Municipality",
+             "np": "Nagar Panchayat", "npp": "Nagar Palika Parishad"}
+
+
+def _tidy_body_name(name: str) -> str:
+    """'Hosapete (Cmc)' -> 'Hosapete City Municipal Council', 'Kalbruagi Mcorp' -> '... Municipal Corporation'."""
+    name = re.sub(r"\s+", " ", name or "").strip()
+    m = re.match(r"^(.+?)\s*\(\s*([a-z. ]+?)\s*\)$", name, re.I) or re.match(r"^(.+?)\s+(m\s?corp)\.?$", name, re.I)
+    if m:
+        abbr = re.sub(r"[^a-z]", "", m.group(2).lower())
+        suffix = _SUFFIXES.get(abbr) or ("Municipal Corporation" if abbr.endswith("mc") and len(abbr) <= 4 else None)
+        if suffix:
+            return f"{m.group(1).strip()} {suffix}"
+    return name
+
+
+def _ward_office_name(number: str, name: str | None) -> str:
+    """'Ward 21 Kengeri office'; source names that only repeat the number ('Ward 58', '58') are dropped."""
+    plain = re.sub(r"^ward\s*(no\.?)?\s*", "", (name or "").strip(), flags=re.I)
+    return f"Ward {number} office" if plain in ("", number) else f"Ward {number} {name.strip()} office"
+
+
+async def _bulk_upsert(session: AsyncSession, model, rows: list[dict[str, Any]], update_cols: list[str],
+                       chunk: int = 2000) -> None:
+    for i in range(0, len(rows), chunk):
+        stmt = pg_insert(model).values(rows[i:i + chunk])
+        await session.execute(stmt.on_conflict_do_update(
+            index_elements=["code"], set_={c: stmt.excluded[c] for c in update_cols}))
 
 
 async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, demo_email: str | None = None,
                include_demo: bool = False) -> dict[str, Any]:
-    """Rebuild offices from the ward layer and apply templates / agencies / default routing. One transaction:
-    any validation error aborts the whole sync. Posts that disappear are deactivated, never deleted.
-    Contacts are never touched here (admins own them), except generating placeholders in demo mode."""
-    res = SyncResult()
-    for name in ("agencies.csv", "position_templates.csv", "routing.csv"):
-        res.files[name] = hashlib.sha256((reference_dir / name).read_bytes()).hexdigest()[:16]
+    """Generate the national directory from every loaded ward layer and the reference files, in one transaction:
 
-    # agencies
-    agencies: dict[str, Agency] = {}
-    for row in _read(reference_dir / "agencies.csv"):
-        agencies[row["code"]] = await _upsert(
-            session, Agency, row["code"], name=row["name"], kind=row["kind"], parent_code=row["parent_code"] or None,
-            website=row["website"] or None, helpline=row["helpline"] or None, source_url=row["source_url"] or None,
-            active=True)
-    res.counts["agencies"] = len(agencies)
+    * a state agency/office for every state (escalation: Urban Development / Municipal Administration)
+    * a district office for every district (rural complaints, which have no ward)
+    * every urban local body in the ward layers: corporations get ward offices (and zones where the data has
+      them); municipalities and town panchayats get one office covering all their wards
+    * explicit agencies (agencies.csv: e.g. Bengaluru's corporations and BWSSB) override generated ones
+
+    Validation errors abort the whole sync. What is no longer generated is deactivated, never deleted. Contacts are
+    never touched here (admins own them), except generating placeholders in demo mode."""
+    res = SyncResult()
+    files = ("agencies.csv", "position_templates.csv", "routing.csv", "body_overrides.csv")
+    for name in files:
+        res.files[name] = hashlib.sha256((reference_dir / name).read_bytes()).hexdigest()[:16]
+    errors: list[str] = []
 
     templates: dict[str, list[dict[str, str]]] = {}
-    errors: list[str] = []
     for i, row in enumerate(_read(reference_dir / "position_templates.csv"), start=2):
         if row["department"] not in DEPARTMENTS:
             errors.append(f"position_templates line {i}: unknown department {row['department']!r}")
+        if row["office_kind"] not in OFFICE_LEVEL:
+            errors.append(f"position_templates line {i}: unknown office_kind {row['office_kind']!r}")
         templates.setdefault(row["office_kind"], []).append(row)
+    overrides = {r["body_code"]: r for r in _read(reference_dir / "body_overrides.csv")}
+    for code, r in overrides.items():
+        if r["kind"] and r["kind"] not in ("corporation", "municipality"):
+            errors.append(f"body_overrides {code}: kind must be corporation or municipality")
 
-    # offices generated from the current ward layer: corporation -> zone -> ward
     wards = (await session.execute(text("""
-        SELECT w.external_id, w.number, w.name, w.names, w.body_code, w.zone
-        FROM wards w JOIN boundary_datasets d ON d.id = w.dataset_id
-        WHERE d.key = :k AND w.current"""), {"k": WARD_DATASET})).all()
-    seen_offices: set[str] = set()
-    seen_positions: set[str] = set()
+        SELECT d.key, w.external_id, w.number, w.name, w.names, w.body, w.body_code, w.zone, w.district,
+               w.state, w.state_code
+        FROM wards w JOIN boundary_datasets d ON d.id = w.dataset_id WHERE w.current"""))).all()
+    area_districts = (await session.execute(text("SELECT DISTINCT state, district FROM areas"))).all()
+
+    # ---- agencies: states, districts, generated urban local bodies, then the explicit file on top
+    agencies: dict[str, dict[str, Any]] = {}
+
+    def agency(code: str, name: str, kind: str, parent: str | None, state_code: str | None, **extra) -> None:
+        agencies[code] = {"code": code, "name": name[:160], "kind": kind, "parent_code": parent,
+                          "state_code": state_code, "website": extra.get("website"), "helpline": extra.get("helpline"),
+                          "source_url": extra.get("source_url"), "active": True}
+
+    states: dict[str, str] = dict(LGD_STATES)   # every state and union territory, with or without ward data
+    districts: dict[str, tuple[str, str]] = {}
+    for w in wards:
+        if w.state_code:
+            states[w.state_code] = LGD_STATES.get(w.state_code, w.state)
+            if w.district and w.district != "Unknown":
+                districts[district_agency_code(w.state_code, w.district)] = (w.state_code, w.district)
+    for state, district in area_districts:
+        sc = state_code_for(state)
+        if sc:
+            states.setdefault(sc, LGD_STATES.get(sc, state))
+            districts.setdefault(district_agency_code(sc, district), (sc, district))
+    for sc, name in states.items():
+        agency(state_agency_code(sc), f"Urban Development Department, {name}", "state", None, sc)
+    for code, (sc, district) in districts.items():
+        agency(code, f"District Administration, {district}", "district", state_agency_code(sc), sc)
+
+    explicit = {r["code"]: r for r in _read(reference_dir / "agencies.csv")}
+    bodies: dict[str, dict[str, Any]] = {}
+    for w in wards:
+        b = bodies.setdefault(w.body_code, {"name": w.body, "state_code": w.state_code, "wards": 0})
+        b["wards"] += 1
+    for body_code, b in bodies.items():
+        if body_code in explicit:
+            continue
+        o = overrides.get(body_code, {})
+        kind = o.get("kind") or infer_body_kind(b["name"], b["wards"])
+        agency(body_agency_code(body_code), o.get("name") or _tidy_body_name(b["name"]),
+               "city_corporation" if kind == "corporation" else "municipality",
+               state_agency_code(b["state_code"]) if b["state_code"] else None, b["state_code"],
+               website=o.get("website") or None)
+    for code, r in explicit.items():
+        agency(code, r["name"], r["kind"], r["parent_code"] or None, r["state_code"] or None,
+               website=r["website"] or None, helpline=r["helpline"] or None, source_url=r["source_url"] or None)
+    for code, a in agencies.items():
+        if a["parent_code"] and a["parent_code"] not in agencies:
+            errors.append(f"agency {code}: unknown parent {a['parent_code']!r}")
+    if errors:
+        await session.rollback()
+        raise DirectoryError(errors)
+
+    before_agencies = set((await session.scalars(select(Agency.code).where(Agency.active))).all())
+    await _bulk_upsert(session, Agency, list(agencies.values()),
+                       ["name", "kind", "parent_code", "state_code", "website", "helpline", "source_url", "active"])
+    if stale := before_agencies - agencies.keys():
+        await session.execute(update(Agency).where(Agency.code.in_(stale)).values(active=False))
+    agency_ids = dict((await session.execute(select(Agency.code, Agency.id))).all())
+    res.counts["agencies"] = len(agencies)
+    res.counts["states"], res.counts["districts"] = len(states), len(districts)
+
+    # ---- offices and the wards each covers
+    offices: dict[str, dict[str, Any]] = {}
+    parents: dict[str, str | None] = {}
     office_wards: dict[str, set[str]] = {}
 
-    async def office(code: str, agency_code: str, kind: str, name: str, parent: Office | None,
-                     names: dict | None = None) -> Office | None:
-        agency = agencies.get(agency_code)
-        if agency is None:
-            errors.append(f"ward layer: no agency {agency_code!r} in agencies.csv")
-            return None
-        if code not in seen_offices:
-            seen_offices.add(code)
-            o = await _upsert(session, Office, code, agency_id=agency.id, kind=kind, name=name, names=names,
-                              parent_id=parent.id if parent else None, active=True)
-            for t in templates.get(kind, []):
-                pcode = f"{code}/{t['role']}"
-                seen_positions.add(pcode)
-                await _upsert(session, Position, pcode, office_id=o.id, role=t["role"], department=t["department"],
-                              title=t["title"], active=True)
-            return o
-        return await session.scalar(select(Office).where(Office.code == code))
+    def office(code: str, agency_code: str, kind: str, name: str, parent: str | None,
+               names: dict | None = None) -> str:
+        if code not in offices:
+            offices[code] = {"code": code, "agency_id": agency_ids[agency_code], "kind": kind, "name": name[:160],
+                             "names": names, "active": True}
+            parents[code] = parent
+        return code
 
-    for ext_id, number, wname, wnames, body_code, zone in wards:
-        wnames = json.loads(wnames) if isinstance(wnames, str) else wnames
-        ward_key = f"{WARD_DATASET}:{ext_id}"
-        corp = await office(body_code, body_code, "corporation", agencies[body_code].name
-                            if body_code in agencies else body_code, None)
-        if corp is None:
-            continue
-        zone_o = await office(zone_office_code(body_code, zone or "unzoned"), body_code, "zone",
-                              f"{zone} Zone" if zone else "Zone not set", corp)
-        ward_o = await office(ward_office_code(body_code, number), body_code, "ward",
-                              f"Ward {number} {wname} office", zone_o,
-                              {"kn": f"ವಾರ್ಡ್ {number} {wnames['kn']} ಕಚೇರಿ"} if (wnames or {}).get("kn") else None)
-        for o in (corp, zone_o, ward_o):
-            office_wards.setdefault(o.code, set()).add(ward_key)
+    for sc in states:
+        office(state_agency_code(sc), state_agency_code(sc), "state", agencies[state_agency_code(sc)]["name"], None)
+    for code, (sc, district) in districts.items():
+        office(code, code, "district", f"{district} District office", state_agency_code(sc))
+    for code, a in agencies.items():
+        if a["kind"] == "utility":
+            office(code, code, "agency", a["name"], state_agency_code(a["state_code"]) if a["state_code"] else None)
 
-    # agency-level offices (utilities such as BWSSB): one office, city-wide
-    for code, agency in agencies.items():
-        if agency.kind == "utility":
-            await office(code, code, "agency", agency.name, None)
+    for w in wards:
+        acode = w.body_code if w.body_code in explicit else body_agency_code(w.body_code)
+        kind = "corporation" if agencies[acode]["kind"] == "city_corporation" else "municipality"
+        top = office(acode, acode, kind, agencies[acode]["name"],
+                     state_agency_code(w.state_code) if w.state_code else None)
+        ward_key = f"{w.key}:{w.external_id}"
+        covering = [top]
+        if kind == "corporation":
+            parent = top
+            if w.zone:
+                parent = office(zone_office_code(acode, w.zone), acode, "zone", f"{w.zone} Zone", top)
+                covering.append(parent)
+            names = json.loads(w.names) if isinstance(w.names, str) else w.names
+            covering.append(office(
+                ward_office_code(acode, w.number), acode, "ward", _ward_office_name(w.number, w.name), parent,
+                {"kn": f"ವಾರ್ಡ್ {w.number} {names['kn']} ಕಚೇರಿ"} if (names or {}).get("kn") else None))
+        for code in covering:
+            office_wards.setdefault(code, set()).add(ward_key)
 
-    # jurisdiction: replace the ward sets of generated offices
-    for code, keys in office_wards.items():
-        o = await session.scalar(select(Office).where(Office.code == code))
-        await session.execute(text("DELETE FROM office_wards WHERE office_id = :o"), {"o": o.id})
-        session.add_all(OfficeWard(office_id=o.id, ward_key=k) for k in keys)
-    res.counts["offices"] = len(seen_offices)
+    before_offices = set((await session.scalars(select(Office.code).where(Office.active))).all())
+    await _bulk_upsert(session, Office, list(offices.values()), ["agency_id", "kind", "name", "names", "active"])
+    office_ids = dict((await session.execute(select(Office.code, Office.id))).all())
+    parent_rows = [{"id": office_ids[c], "parent_id": office_ids[p] if p else None} for c, p in parents.items()]
+    for i in range(0, len(parent_rows), 5000):
+        await session.execute(update(Office), parent_rows[i:i + 5000])
+    if stale := before_offices - offices.keys():
+        await session.execute(update(Office).where(Office.code.in_(stale)).values(active=False))
+    res.counts["offices"] = len(offices)
+    res.counts["offices_deactivated"] = len(stale)
+
+    await session.execute(text("DELETE FROM office_wards"))
+    links = [{"office_id": office_ids[c], "ward_key": k} for c, keys in office_wards.items() for k in keys]
+    for i in range(0, len(links), 5000):
+        await session.execute(pg_insert(OfficeWard).values(links[i:i + 5000]))
     res.counts["wards_covered"] = len({k for keys in office_wards.values() for k in keys})
 
-    # deactivate what is no longer generated (kept for history and old routing explanations)
-    res.counts["offices_deactivated"] = (await session.execute(
-        update(Office).where(Office.code.not_in(seen_offices), Office.active).values(active=False))).rowcount or 0
-    stale_posts = update(Position).where(Position.code.not_in(seen_positions), Position.active).values(active=False)
-    res.counts["positions_deactivated"] = (await session.execute(stale_posts)).rowcount or 0
-    res.counts["positions"] = len(seen_positions)
+    # ---- posts from templates
+    positions = [{"code": f"{code}/{t['role']}", "office_id": office_ids[code], "role": t["role"],
+                  "department": t["department"], "title": t["title"], "rank": rank, "active": True}
+                 for code, o in offices.items() for rank, t in enumerate(templates.get(o["kind"], []))]
+    before_posts = set((await session.scalars(select(Position.code).where(Position.active))).all())
+    await _bulk_upsert(session, Position, positions, ["office_id", "role", "department", "title", "rank", "active"])
+    stale = before_posts - {p["code"] for p in positions}
+    for chunk in (list(stale)[i:i + 5000] for i in range(0, len(stale), 5000)):
+        await session.execute(update(Position).where(Position.code.in_(chunk)).values(active=False))
+    res.counts["positions"] = len(positions)
+    res.counts["positions_deactivated"] = len(stale)
 
-    # routing rules
+    # ---- routing defaults (the file seeds rules that don't exist yet; admins change them by upload)
     categories = set((await session.scalars(select(Category.id))).all())
     for i, row in enumerate(_read(reference_dir / "routing.csv"), start=2):
         if row["category_id"] not in categories:
@@ -208,11 +346,13 @@ async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, de
             continue
         if row["department"] not in DEPARTMENTS:
             errors.append(f"routing line {i}: unknown department {row['department']!r}")
+        if row["scope"] != NATIONAL and row["scope"] not in agencies:
+            errors.append(f"routing line {i}: unknown scope {row['scope']!r}")
         if row["agency_code"] and row["agency_code"] not in agencies:
             errors.append(f"routing line {i}: unknown agency {row['agency_code']!r}")
         exists = await session.scalar(select(RoutingRule.id).where(
             RoutingRule.scope == row["scope"], RoutingRule.category_id == row["category_id"]))
-        if exists is None:  # the file holds defaults; once set, routing is changed by an admin upload
+        if exists is None:
             session.add(RoutingRule(scope=row["scope"], category_id=row["category_id"], department=row["department"],
                                     agency_code=row["agency_code"] or None, note=row["note"] or None))
             res.counts["routing_rules_added"] += 1
@@ -231,9 +371,13 @@ async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, de
 
 # --------------------------------------------------------------------------- placeholders (demo mode)
 PLACEHOLDER_NOTE = "Generated placeholder (fictional person)"
-_FIRST = ["Anitha", "Basavaraj", "Chaitra", "Deepak", "Girish", "Harini", "Kavitha", "Lokesh", "Manjunath", "Nandini",
-          "Prakash", "Ramesh", "Shruthi", "Suresh", "Usha", "Vinay", "Yashoda", "Rekha", "Mahesh", "Pallavi"]
-_LAST = ["Gowda", "Hegde", "Kulkarni", "Murthy", "Naik", "Patil", "Rao", "Shetty", "Reddy", "Bhat", "Kumar", "Prasad"]
+# Fictional names drawn from across India (deterministic per post, so they don't reshuffle on every sync).
+_FIRST = ["Aarti", "Abdul", "Anitha", "Arjun", "Bhavna", "Deepak", "Farida", "Gurpreet", "Harini", "Imran", "Jyoti",
+          "Kavitha", "Lalit", "Meera", "Naveen", "Pallavi", "Priya", "Rahul", "Rekha", "Sandeep", "Shruthi",
+          "Suresh", "Tanvi", "Usha", "Vikram", "Zoya", "Biswajit", "Lalremruati", "Tenzin", "Joseph"]
+_LAST = ["Sharma", "Iyer", "Das", "Singh", "Patel", "Reddy", "Nair", "Khan", "Banerjee", "Joshi", "Kaur", "Gowda",
+         "Rao", "Menon", "Mishra", "Chatterjee", "Desai", "Pillai", "Yadav", "Naidu", "Fernandes", "Bora",
+         "Hazarika", "Kulkarni", "Shetty", "Sangma", "Thakur", "Verma"]
 
 
 def placeholder_name(code: str) -> str:
@@ -247,20 +391,23 @@ def placeholder_email(code: str, demo_email: str | None) -> str:
 
 
 async def fill_placeholders(session: AsyncSession, demo_email: str | None) -> int:
-    """Give every post with no contact (or an older placeholder) a fictional holder and the demo email.
+    """Give every post with no contact (or an older placeholder) a fictional holder and the demo email, in bulk.
     Real contacts set by an admin upload are never overwritten."""
-    posts = await session.scalars(select(Position).where(
+    rows = (await session.execute(select(
+        Position.id, Position.code, Position.holder_name, Position.email, Position.contact_status).where(
         Position.active,
         ((Position.contact_status == "unverified") & Position.holder_name.is_(None) & Position.email.is_(None))
-        | ((Position.contact_status == "demo") & (Position.notes == PLACEHOLDER_NOTE))))
-    n = 0
-    for p in posts:
-        name, email = placeholder_name(p.code), placeholder_email(p.code, demo_email)
-        if (p.holder_name, p.email, p.contact_status) != (name, email, "demo"):
-            p.holder_name, p.email, p.phone, p.contact_status, p.notes = name, email, None, "demo", PLACEHOLDER_NOTE
-            p.source_url = p.verified_at = p.verified_by = None
-            n += 1
-    return n
+        | ((Position.contact_status == "demo") & (Position.notes == PLACEHOLDER_NOTE))))).all()
+    changes = []
+    for pid, code, holder, email, status in rows:
+        name, new_email = placeholder_name(code), placeholder_email(code, demo_email)
+        if (holder, email, status) != (name, new_email, "demo"):
+            changes.append({"id": pid, "holder_name": name, "email": new_email, "phone": None,
+                            "contact_status": "demo", "notes": PLACEHOLDER_NOTE, "source_url": None,
+                            "verified_at": None, "verified_by": None})
+    for i in range(0, len(changes), 5000):
+        await session.execute(update(Position), changes[i:i + 5000])
+    return len(changes)
 
 
 # --------------------------------------------------------------------------- admin uploads (CSV)
@@ -276,14 +423,15 @@ class FieldSpec:
 FILE_SPECS: dict[str, dict[str, Any]] = {
     "contacts": {
         "title": "Officer contacts",
-        "description": "One row per post. Upload the full file to replace every contact, or only the rows that "
-                       "changed to update those posts. Download the current contacts, edit them in a "
-                       "spreadsheet, save as CSV (UTF-8) and upload. Extra columns such as office and title in "
-                       "the export are ignored.",
+        "description": "One row per post; only the posts in the file change. Columns you leave out of the file "
+                       "keep their stored values; a blank cell in a column you include clears that field. "
+                       "Download the current contacts, edit them in a spreadsheet, save as CSV (UTF-8) and "
+                       "upload. Extra columns such as office and title in the export are ignored.",
         "key": "position_code",
         "fields": [
-            FieldSpec("position_code", True, "The post, as listed in the export (office code / role).",
-                      example="GBA-5/W/21/ae_works"),
+            FieldSpec("position_code", True, "The post, as listed in the export (office code / role). Office codes: "
+                      "IN-<state> (state), DIST-<state>-<district>, ULB-<code> (city or town), .../W/<n> (ward).",
+                      example="ULB-802969/W/12/ae_works"),
             FieldSpec("holder_name", False, "Officer's name as officially published.", example="R. Example"),
             FieldSpec("email", False, "Official email of the post. Required to receive mail.",
                       example="ae.ward21@example.gov.in"),
@@ -306,12 +454,13 @@ FILE_SPECS: dict[str, dict[str, Any]] = {
                        "complaint category in a region. Rows listed replace the rule for that scope and category.",
         "key": "scope,category_id",
         "fields": [
-            FieldSpec("scope", True, "Agency code the rule applies to, e.g. GBA for all Bengaluru corporations.",
-                      example="GBA"),
+            FieldSpec("scope", True, "Where the rule applies; the most specific wins: * = all of India, IN-<state> = "
+                      "a state (IN-27 Maharashtra), or a city / town / authority code from the export.",
+                      example="IN-27"),
             FieldSpec("category_id", True, "Complaint category id.", example="garbage"),
             FieldSpec("department", True, "Department whose posts handle it.", allowed=tuple(sorted(DEPARTMENTS)),
                       example="swm"),
-            FieldSpec("agency_code", False, "Another agency that handles it instead (e.g. BWSSB for water).",
+            FieldSpec("agency_code", False, "Another agency that handles it instead (e.g. a city's water board).",
                       example=""),
             FieldSpec("note", False, "Explanation shown with the routing.", example=""),
         ],
@@ -354,7 +503,8 @@ def parse_upload(kind: str, content: bytes) -> tuple[list[tuple[int, dict[str, s
     for i, raw in enumerate(reader, start=2):
         row = {k.strip(): (v or "").strip() for k, v in raw.items() if k and k.strip() in names}
         if any(row.values()):
-            rows.append((i, {f: row.get(f, "") for f in names}))
+            # only the columns the file has: a column left out keeps the stored value (see _merge)
+            rows.append((i, {f: row.get(f) or "" for f in names if f in header}))
     if not rows:
         return [], ["the file has no data rows"]
     return rows, []
@@ -362,6 +512,24 @@ def parse_upload(kind: str, content: bytes) -> tuple[list[tuple[int, dict[str, s
 
 _CONTACT_COLS = ("holder_name", "email", "phone", "contact_status", "source_url", "verified_at", "verified_by",
                  "notes")
+
+
+_CONTACT_FIELDS = {"holder_name": "holder_name", "email": "email", "phone": "phone", "status": "contact_status",
+                   "source_url": "source_url", "verified_at": "verified_at", "verified_by": "verified_by",
+                   "notes": "notes"}
+
+
+def _merge(row: dict[str, str], current: Any) -> dict[str, str]:
+    """The row as it will be stored: columns the file has (a blank cell clears that field), the stored value for
+    columns it left out. Validation runs on this, so a slim file is checked against the full contact."""
+    merged = {"position_code": row["position_code"]}
+    for col, attr in _CONTACT_FIELDS.items():
+        if col in row:
+            merged[col] = row[col]
+        else:
+            value = getattr(current, attr, None) if current is not None else None
+            merged[col] = value.isoformat() if isinstance(value, date) else (value or "")
+    return merged
 
 
 def _contact_values(row: dict[str, str]) -> dict[str, Any]:
@@ -411,10 +579,22 @@ async def _plan(session: AsyncSession, kind: str, content: bytes, *, mode: str, 
         session, rows, mode=mode, demo_email=demo_email, today=today)
 
 
+def _state_of_posts():
+    return select(Position, Agency.state_code).join(Office, Office.id == Position.office_id).join(
+        Agency, Agency.id == Office.agency_id).where(Position.active)
+
+
 async def _plan_contacts(session, rows, *, mode, demo_email, today) -> dict[str, Any]:
-    posts = {p.code: p for p in await session.scalars(select(Position).where(Position.active))}
+    codes = list({row["position_code"] for _, row in rows})
+    posts: dict[str, Position] = {}
+    states: set[str | None] = set()
+    for i in range(0, len(codes), 5000):
+        for p, sc in (await session.execute(_state_of_posts().where(Position.code.in_(codes[i:i + 5000])))).all():
+            posts[p.code] = p
+            states.add(sc)
     errors: list[str] = []
     seen: dict[str, int] = {}
+    merged: dict[str, dict[str, str]] = {}
     changes: list[dict[str, Any]] = []
     summary: Counter = Counter()
     for line, row in rows:
@@ -423,6 +603,7 @@ async def _plan_contacts(session, rows, *, mode, demo_email, today) -> dict[str,
             errors.append(f"line {line} ({code}): duplicate of line {seen[code]}")
             continue
         seen[code] = line
+        row = merged[code] = _merge(row, posts.get(code))
         row_errors = validate_contact(row, line, set(posts), today, demo_email)
         if row_errors:
             errors.extend(row_errors)
@@ -437,13 +618,20 @@ async def _plan_contacts(session, rows, *, mode, demo_email, today) -> dict[str,
         else:
             summary["unchanged"] += 1
         summary[f"status_{row['status']}"] += 1
-    resets = [c for c, p in posts.items() if c not in seen and (p.holder_name or p.email or p.phone)] \
-        if mode == "replace" else []
+    resets: list[str] = []
+    if mode == "replace":  # only within the states this file covers: a Pune file never clears Chennai's contacts
+        filled = (Position.holder_name.is_not(None) | Position.email.is_not(None) | Position.phone.is_not(None))
+        for p, _ in (await session.execute(_state_of_posts().where(
+                Agency.state_code.in_([s for s in states if s]), filled))).all():
+            if p.code not in seen:
+                posts[p.code] = p
+                resets.append(p.code)
+        summary["states"] = len([s for s in states if s])
     summary["cleared"] = len(resets)
 
     async def apply() -> None:
-        for _, row in rows:
-            p = posts[row["position_code"]]
+        for code, row in merged.items():
+            p = posts[code]
             for k, v in _contact_values(row).items():
                 setattr(p, k, v)
         for code in resets:
@@ -468,11 +656,14 @@ async def _plan_routing(session, rows, *, mode, demo_email, today) -> dict[str, 
             errors.append(f"{where}: unknown category")
         if row["department"] not in DEPARTMENTS:
             errors.append(f"{where}: department must be one of {sorted(DEPARTMENTS)}")
-        if row["scope"] not in agencies:
+        if row["scope"] != NATIONAL and row["scope"] not in agencies:
             errors.append(f"{where}: unknown scope agency")
-        if row["agency_code"] and row["agency_code"] not in agencies:
+        if row.get("agency_code") and row["agency_code"] not in agencies:
             errors.append(f"{where}: unknown agency_code")
         old = current.get((row["scope"], row["category_id"]))
+        for col in ("agency_code", "note"):   # left out of the file: keep what is stored
+            if col not in row:
+                row[col] = (getattr(old, col) or "") if old else ""
         new = {"department": row["department"], "agency_code": row["agency_code"] or None, "note": row["note"] or None}
         diff = {k: [getattr(old, k) if old else None, v] for k, v in new.items() if not old or getattr(old, k) != v}
         summary["added" if old is None else "updated" if diff else "unchanged"] += 1
@@ -491,15 +682,18 @@ async def _plan_routing(session, rows, *, mode, demo_email, today) -> dict[str, 
             "_apply": apply}
 
 
-async def export_csv(session: AsyncSession, kind: str) -> str:
-    """Current data in the upload format (plus read-only helper columns), for edit-and-re-upload."""
+async def export_csv(session: AsyncSession, kind: str, state_code: str | None = None) -> str:
+    """Current data in the upload format (plus read-only helper columns), for edit-and-re-upload. Contacts are
+    exported per state (all of India is over 100,000 posts)."""
     out = io.StringIO()
     w = csv.writer(out)
     if kind == "contacts":
         w.writerow(["position_code", "office", "title", "department", "holder_name", "email", "phone", "status",
                     "source_url", "verified_at", "verified_by", "notes"])
-        posts = await session.scalars(select(Position).where(Position.active).order_by(Position.code))
-        for p in posts:
+        query = _state_of_posts().order_by(Position.code)
+        if state_code:
+            query = query.where(Agency.state_code == state_code)
+        for p, _ in (await session.execute(query)).all():
             w.writerow([p.code, p.office.name, p.title, p.department, p.holder_name or "", p.email or "",
                         p.phone or "", p.contact_status, p.source_url or "",
                         p.verified_at.isoformat() if p.verified_at else "", p.verified_by or "", p.notes or ""])
@@ -539,36 +733,63 @@ class Responsibility:
         return next((s for s in self.chain if s.deliverable or (allow_demo and s.demo_deliverable)), None)
 
 
-async def responsible_for(session: AsyncSession, issue: Issue) -> Responsibility:
-    """Ordered chain of posts for this issue's ward and category: ward -> zone -> corporation (department posts
-    before the general one at each level). The first post with a verified email is the recipient."""
-    if issue.ward is None:
-        return Responsibility(status="no_ward")
-    ward_key = f"{WARD_DATASET}:{issue.ward.external_id}"
-    corp = await session.scalar(select(Agency).where(Agency.code == issue.ward.body_code))
-    if corp is None:
-        return Responsibility(status="no_directory")
-    rule = await session.scalar(select(RoutingRule).where(
-        RoutingRule.category_id == issue.category_id,
-        RoutingRule.scope.in_([corp.code, corp.parent_code or corp.code])))
-    if rule is None:
-        return Responsibility(status="no_directory", agency=corp)
+async def _rule(session: AsyncSession, category_id: str, scopes: list[str]) -> RoutingRule | None:
+    """The most specific routing rule: the first scope in `scopes` that has one."""
+    rules = {r.scope: r for r in await session.scalars(select(RoutingRule).where(
+        RoutingRule.category_id == category_id, RoutingRule.scope.in_(scopes)))}
+    return next((rules[s] for s in scopes if s in rules), None)
 
-    if rule.agency_code:  # a utility, not the corporation
+
+async def _ward_offices(session: AsyncSession, issue: Issue) -> list[Office]:
+    key = await session.scalar(text("SELECT key FROM boundary_datasets WHERE id = :i"), {"i": issue.ward.dataset_id})
+    return list(await session.scalars(
+        select(Office).join(OfficeWard, OfficeWard.office_id == Office.id)
+        .where(OfficeWard.ward_key == f"{key}:{issue.ward.external_id}", Office.active)))
+
+
+async def responsible_for(session: AsyncSession, issue: Issue) -> Responsibility:
+    """Ordered chain of posts for an issue, anywhere in India:
+    urban (the issue has a ward): ward -> zone -> city / town -> state;
+    rural or unmapped (no ward): the district office of the issue's area -> state.
+    A routing rule (most specific of: body, its parent authority, state, all India) picks the department, or a
+    separate agency such as a water board. Department posts come before general ones at each level; the first
+    post with a verified email is the recipient."""
+    if issue.ward is not None:
+        offices = await _ward_offices(session, issue)
+        body = next((o for o in offices if o.kind in ("corporation", "municipality")), None)
+        if body is None:
+            return Responsibility(status="no_directory")
+    else:
+        sc = state_code_for(issue.area.state) if issue.area else None
+        if sc is None:
+            return Responsibility(status="no_ward")
+        body = await session.scalar(select(Office).where(
+            Office.code == district_agency_code(sc, issue.area.district), Office.active))
+        if body is None:
+            return Responsibility(status="no_directory")
+        offices = [body]
+    body_agency = await session.get(Agency, body.agency_id)
+    sc = body_agency.state_code
+    scopes = [body_agency.code, body_agency.parent_code, state_agency_code(sc) if sc else None, NATIONAL]
+    rule = await _rule(session, issue.category_id, [s for s in scopes if s])
+    if rule is None:
+        return Responsibility(status="no_directory", agency=body_agency)
+
+    agency = body_agency
+    if rule.agency_code:  # a separate agency (water board...) instead of the city
         agency = await session.scalar(select(Agency).where(Agency.code == rule.agency_code))
         offices = list(await session.scalars(select(Office).where(Office.agency_id == agency.id, Office.active)))
-    else:
-        agency = corp
-        offices = list(await session.scalars(
-            select(Office).join(OfficeWard, OfficeWard.office_id == Office.id)
-            .where(OfficeWard.ward_key == ward_key, Office.active)))
+    if sc:
+        state_office = await session.scalar(select(Office).where(Office.code == state_agency_code(sc), Office.active))
+        if state_office is not None and state_office not in offices:
+            offices.append(state_office)
     offices.sort(key=lambda o: OFFICE_LEVEL.get(o.kind, 9))
     chain: list[Step] = []
     for o in offices:
         posts = list(await session.scalars(select(Position).where(
             Position.office_id == o.id, Position.active,
             Position.department.in_([rule.department, "general"]))))
-        posts.sort(key=lambda p: p.department == "general")  # the department's post first, then the general one
+        posts.sort(key=lambda p: (p.department == "general", p.rank))  # department posts first
         chain.extend(Step(OFFICE_LEVEL.get(o.kind, 9), o, p) for p in posts)
     result = Responsibility(status="routed", department=rule.department, agency=agency, chain=chain, note=rule.note)
     if result.recipient() is None:

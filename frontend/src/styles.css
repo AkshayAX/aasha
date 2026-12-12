@@ -332,3 +332,57 @@ label.toggle input { width: 16px; height: 16px; min-height: 0; accent-color: var
 .admin .board td:first-child { font-family: inherit; min-width: 12rem; }
 .admin .board td:last-child { text-align: left; font-family: inherit; color: inherit; }
 .admin .board td.num { text-align: right; font-family: var(--mono); }
+.mail-preview iframe { width: 100%; height: 640px; border: 1px solid var(--rule); background: #fff; }
+.contact-badge.failed { color: var(--critical); border-color: var(--critical); }
+.nowrap { white-space: nowrap; }
+.coverage summary { cursor: pointer; padding: 0.5rem 0; font-size: 0.92rem; }
+
+/* donations */
+.support-chip { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.82rem; color: var(--brand);
+  text-decoration: none; padding: 0.2rem 0.5rem; border: 1px solid var(--rule); border-radius: 4px; }
+@media (max-width: 420px) { .support-chip span { display: none; } }
+.donate-form { display: grid; gap: 0.8rem; max-width: 34rem; }
+.donate-form fieldset { border: 0; padding: 0; margin: 0; }
+.donate-form legend { font-size: 0.85rem; color: var(--text-secondary); margin-bottom: 0.4rem; }
+.donate-form label { display: grid; gap: 0.3rem; font-size: 0.9rem; }
+.donate-form label.check { grid-template-columns: auto 1fr; align-items: start; gap: 0.5rem; }
+.donate-form label.check input { width: auto; margin-top: 0.2rem; }
+.presets { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.presets input { width: 8rem; }
+.receipt { display: grid; grid-template-columns: max-content 1fr; gap: 0.35rem 1rem; margin: 1rem 0; }
+.receipt dt { color: var(--text-secondary); font-size: 0.85rem; }
+.receipt dd { margin: 0; }
+.ledger td.num, .ledger th.num { text-align: right; font-family: var(--mono); }
+.ledger td:first-child { width: auto; font-family: inherit; color: inherit; }
+.ledger td:last-child { text-align: left; font-family: inherit; color: inherit; }
+.ledger td.num:last-child { text-align: right; font-family: var(--mono); }
+tr.voided td { color: var(--text-secondary); text-decoration: line-through; }
+tr.voided td .small { text-decoration: none; }
+.spend-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 0.4rem; margin: 0.6rem 0; }
+.mode-banner { display: flex; gap: 0.5rem; align-items: flex-start; background: #fff4e0;
+  border: 1px solid #e9cf9f; color: #6b4508; padding: 0.5rem 0.7rem; border-radius: 4px; font-size: 0.86rem; }
+.mode-banner svg { flex: none; margin-top: 0.15rem; }
+
+/* rewards */
+.level-row { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; }
+.level-name { margin: 0; }
+.level-points strong { font-family: var(--mono); font-size: 1.6rem; color: var(--figure); }
+.meter { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.meter span { display: block; height: 100%; background: var(--brand); border-radius: 4px; }
+.badges { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.5rem;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
+.badge { display: flex; gap: 0.6rem; align-items: flex-start; padding: 0.55rem 0.6rem; border: 1px solid var(--rule);
+  border-radius: 6px; background: var(--surface-1); }
+.badge.tier-0 { opacity: 0.6; }
+.badge-text { display: flex; flex-direction: column; gap: 0.1rem; }
+.badge-medal { flex: none; width: 2rem; height: 2rem; border-radius: 50%; display: grid; place-items: center;
+  font-weight: 700; font-size: 0.85rem; border: 2px solid var(--rule); color: var(--text-secondary); }
+.badge.tier-1 .badge-medal { border-color: #a5703d; color: #7a4f26; }
+.badge.tier-2 .badge-medal { border-color: #8c939b; color: #5a6168; }
+.badge.tier-3 .badge-medal { border-color: #c19a1e; color: #8a6c0b; }
+.board.compact td { padding: 0.3rem 0.2rem; }
+.board.compact td:first-child { width: auto; font-family: inherit; color: inherit; }
+.segmented { display: inline-flex; border: 1px solid var(--rule); border-radius: 4px; overflow: hidden; }
+.segmented button { border: 0; background: transparent; padding: 0.3rem 0.6rem; font: inherit; font-size: 0.82rem;
+  cursor: pointer; color: var(--text-primary); }
+.segmented button.active { background: var(--brand); color: #fff; }

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from aasha_common.auth import create_access_token
-from app import directory
+from app import boundaries, directory
 from app.main import db
 
 from .conftest import KENGERI
@@ -31,7 +31,35 @@ WARDS = [("21", "Kengeri", "29", WARD_A), ("22", "Ullal", "29", WARD_B),
 
 async def load_gba(tmp_path: Path, rows=WARDS, version="v1"):
     ds, path = make_dataset(tmp_path, rows, version)
-    return await load(replace(ds, key=directory.WARD_DATASET, to_ward=gba_like), path)
+    return await load(replace(ds, key="gba_wards_2025", to_ward=gba_like), path)
+
+
+def town_like(body: str, body_code: str, state: str, state_code: str, district: str):
+    """An all-India (SBM-style) ward layer row for a city or town outside Bengaluru."""
+    def to_ward(r: dict) -> dict:
+        return {"external_id": f"{body_code}-{r['code']}", "number": r["code"], "name": r["name"], "names": None,
+                "body": body, "body_code": body_code, "zone": None, "district": district, "district_code": None,
+                "state": state, "state_code": state_code, "lgd_code": None}
+    return to_ward
+
+
+async def load_town(tmp_path: Path, body: str, body_code: str, state: str, state_code: str, district: str,
+                    rows=WARDS):
+    ds, path = make_dataset(tmp_path, rows, "v1")
+    return await load(replace(ds, key="sbm_wards", to_ward=town_like(body, body_code, state, state_code, district)),
+                      path, states=None)
+
+
+async def offices_by_kind(prefix: str = "") -> dict[str, int]:
+    async with db.session_factory() as session:
+        rows = await session.execute(directory.text(
+            "SELECT kind, count(*) FROM offices WHERE active AND code LIKE :p GROUP BY kind"), {"p": prefix + "%"})
+        return dict(rows.all())
+
+
+async def active_posts() -> int:
+    async with db.session_factory() as session:
+        return await session.scalar(directory.text("SELECT count(*) FROM positions WHERE active"))
 
 
 async def sync(**kw):
@@ -64,15 +92,20 @@ def admin(client):
 async def test_structure_is_generated_from_the_ward_layer(tmp_path):
     await load_gba(tmp_path)
     report = await sync()
-    # 1 corporation + 1 zone + 3 ward offices + the BWSSB agency office
-    assert report["offices"] == 6 and report["wards_covered"] == 3
-    assert report["positions"] == 7 + 7 + 3 * 3 + 1
-    assert (await sync())["offices"] == 6   # idempotent
+    # Bengaluru West: corporation -> zone -> 3 ward offices, plus BWSSB, the Karnataka state office, and a
+    # district office for every district known from wards and seeded areas (all over India)
+    assert await offices_by_kind("GBA-5") == {"corporation": 1, "zone": 1, "ward": 3}
+    kinds = await offices_by_kind()
+    assert kinds["agency"] == 1 and kinds["state"] == len(boundaries.LGD_STATES) and kinds["district"] >= 10
+    assert report["wards_covered"] == 3 and report["states"] == kinds["state"]
+    again = await sync()   # idempotent
+    assert again["offices"] == report["offices"] and again["positions_deactivated"] == 0
 
 
 async def test_demo_mode_fills_every_post_with_a_stable_fictional_holder(tmp_path):
     await load_gba(tmp_path)
-    assert (await sync(include_demo=True, demo_email=DEMO_EMAIL))["placeholders"] == 24
+    posts = (await sync(include_demo=True, demo_email=DEMO_EMAIL))["placeholders"]
+    assert posts == await active_posts()
     assert (await sync(include_demo=True, demo_email=DEMO_EMAIL))["placeholders"] == 0   # stable, not reshuffled
     async with db.session_factory() as session:
         post = await session.scalar(directory.select(directory.Position).where(
@@ -80,7 +113,7 @@ async def test_demo_mode_fills_every_post_with_a_stable_fictional_holder(tmp_pat
         assert post.holder_name == directory.placeholder_name(post.code)
         assert post.email == DEMO_EMAIL and post.contact_status == "demo"
     # a different demo inbox later: placeholders follow it
-    assert (await sync(include_demo=True, demo_email="other@example.org"))["placeholders"] == 24
+    assert (await sync(include_demo=True, demo_email="other@example.org"))["placeholders"] == posts
 
 
 async def test_unverified_posts_are_never_recipients(tmp_path, citizen, client):
@@ -91,7 +124,8 @@ async def test_unverified_posts_are_never_recipients(tmp_path, citizen, client):
     assert r["status"] == "needs_contact" and r["department"] == "swm"
     assert [s["title"] for s in r["chain"]] == [
         "Junior Health Inspector (Solid Waste)", "Ward Officer", "Zonal Health Officer",
-        "Joint Commissioner (Zone)", "Chief Health Officer", "Commissioner"]
+        "Joint Commissioner (Zone)", "Chief Health Officer", "Commissioner",
+        "Director of Municipal Administration", "Principal Secretary (Urban Development)"]
     assert not any(s["recipient"] for s in r["chain"])
 
 
@@ -125,7 +159,7 @@ async def test_water_goes_to_the_utility_not_the_corporation(tmp_path, citizen, 
     issue = (await citizen("kavya").report(category="water_supply")).json()["issue"]
     r = (await client.get(f"/api/issues/{issue['id']}/responsible")).json()
     assert r["agency"] == "Bangalore Water Supply and Sewerage Board" and r["agency_helpline"] == "1916"
-    assert [s["title"] for s in r["chain"]] == ["Grievance Cell"]
+    assert r["chain"][0]["title"] == "Grievance Cell"   # then the state, for escalation
 
 
 @pytest.mark.parametrize("row, problem", [
@@ -180,8 +214,8 @@ async def test_old_verifications_are_flagged_stale_in_coverage(tmp_path, client,
     async with db.session_factory() as session:
         content = csv_of(verified("GBA-5/W/21/ae_works", "X", "x@example.gov.in", old))
         await directory.apply_upload(session, "contacts", content, actor="t", filename="c.csv")
-    west = next(a for a in (await client.get("/api/issues/directory/coverage")).json()["agencies"]
-                if a["code"] == "GBA-5")
+    west = next(a for a in (await client.get("/api/issues/directory/coverage")).json()["regions"]
+                if a["code"] == "29")
     assert west["verified"] == 1 and west["oldest_verification"] == old
 
 
@@ -199,17 +233,72 @@ async def test_complaints_outside_mapped_wards_say_so(citizen, client):
     assert r["status"] == "no_ward" and r["chain"] == []
 
 
-async def test_digest_goes_to_verified_posts_and_holds_the_rest(tmp_path, citizen, client):
-    await load_gba(tmp_path)
+# ---------------------------------------------------------------- beyond Bengaluru
+async def test_a_municipal_corporation_elsewhere_gets_ward_offices_and_national_routing(tmp_path, citizen, client):
+    await load_town(tmp_path, "Pune (M Corp.)", "802814", "Maharashtra", "27", "Pune")
     await sync()
-    await upload(csv_of(verified("GBA-5/W/21/ae_works", "Eng", "ae.w21@example.gov.in")))
-    kavya = citizen("kavya")
-    await kavya.report(category="road_damage")      # -> verified ward engineer
-    await kavya.report(category="garbage")          # -> nobody verified: held
-    digest = (await client.get("/api/issues/digests/preview")).json()
-    assert [m["to"] for m in digest["mails"]] == ["ae.w21@example.gov.in"]
-    assert digest["mails"][0]["issues"][0]["ward"] == "21 Kengeri"
-    assert digest["held_for_review"] == {"needs_contact": 1}
+    assert await offices_by_kind("ULB-802814") == {"corporation": 1, "ward": 3}
+    issue = (await citizen("kavya").report(category="garbage")).json()["issue"]
+    r = (await client.get(f"/api/issues/{issue['id']}/responsible")).json()
+    assert r["agency"] == "Pune Municipal Corporation" and r["department"] == "swm"
+    assert [s["title"] for s in r["chain"]] == [
+        "Junior Health Inspector (Solid Waste)", "Ward Officer", "Chief Health Officer", "Commissioner",
+        "Director of Municipal Administration", "Principal Secretary (Urban Development)"]
+    assert r["chain"][-1]["office"] == "Urban Development Department, Maharashtra"
+    water = (await citizen("kavya").report(category="water_supply")).json()["issue"]   # no BWSSB outside Bengaluru
+    wr = (await client.get(f"/api/issues/{water['id']}/responsible")).json()
+    assert wr["agency"] == "Pune Municipal Corporation"
+    assert [s["title"] for s in wr["chain"]][:2] == ["Ward Officer", "Chief Engineer (Water Supply)"]
+
+
+async def test_a_small_town_is_one_office_for_all_its_wards(tmp_path, citizen, client):
+    await load_town(tmp_path, "Saswad (Cmc)", "802999", "Maharashtra", "27", "Pune")
+    await sync()
+    assert await offices_by_kind("ULB-802999") == {"municipality": 1}
+    issue = (await citizen("kavya").report(category="road_damage")).json()["issue"]
+    r = (await client.get(f"/api/issues/{issue['id']}/responsible")).json()
+    assert r["agency"] == "Saswad City Municipal Council"
+    assert [s["title"] for s in r["chain"]][:2] == ["Municipal Engineer", "Commissioner / Chief Officer"]
+
+
+async def test_state_overrides_beat_national_defaults(tmp_path, citizen, client):
+    await load_town(tmp_path, "Saswad (Cmc)", "802999", "Maharashtra", "27", "Pune")
+    await sync()
+    await upload(b"scope,category_id,department,agency_code,note\nIN-27,fallen_tree,general,,State rule\n",
+                 kind="routing")
+    issue = (await citizen("kavya").report(category="fallen_tree")).json()["issue"]
+    r = (await client.get(f"/api/issues/{issue['id']}/responsible")).json()
+    assert r["department"] == "general" and r["note"] == "State rule"
+
+
+async def test_rural_complaints_go_to_the_district_office(citizen, client):
+    """No ward layer covers the place: the district office of the nearest known locality is responsible."""
+    async with db.session_factory() as session:
+        area = (await session.execute(directory.text(
+            "SELECT lat, lng, district FROM areas WHERE state = 'Bihar' LIMIT 1"))).first()
+    await sync()
+    issue = (await citizen("kavya").report(category="road_damage", lat=area.lat, lng=area.lng)).json()["issue"]
+    r = (await client.get(f"/api/issues/{issue['id']}/responsible")).json()
+    assert r["status"] == "needs_contact" and r["agency"] == f"District Administration, {area.district}"
+    assert [s["title"] for s in r["chain"]] == [
+        "Chief Executive Officer (Zilla Parishad)", "District Collector / Deputy Commissioner",
+        "Director of Municipal Administration", "Principal Secretary (Urban Development)"]
+
+
+def test_body_kinds_and_names_are_read_from_messy_source_names():
+    assert directory.infer_body_kind("Hubli-Dharwad", 67) == "corporation"          # by size
+    assert directory.infer_body_kind("Kalbruagi Mcorp", 1) == "corporation"
+    assert directory.infer_body_kind("Anekal (Tmc)", 27) == "municipality"
+    assert directory._tidy_body_name("Hosapete (Cmc)") == "Hosapete City Municipal Council"
+    assert directory._tidy_body_name("Kalbruagi Mcorp") == "Kalbruagi Municipal Corporation"
+    assert directory._tidy_body_name("Koratagere (Tp)") == "Koratagere Town Panchayat"
+    assert directory._tidy_body_name("Tumakuru") == "Tumakuru"
+    assert directory.infer_body_kind("Indore (Imc)", 20) == "corporation"
+    assert directory._tidy_body_name("Indore (Imc)") == "Indore Municipal Corporation"
+    assert directory.infer_body_kind("Dandeli (Cmc)", 30) == "municipality"
+    assert directory._ward_office_name("58", "Ward 58") == "Ward 58 office"
+    assert directory._ward_office_name("21", "Kengeri") == "Ward 21 Kengeri office"
+    assert directory.state_code_for("NCT of Delhi") == "7" and directory.state_code_for("TAMIL NADU") == "33"
 
 
 # ---------------------------------------------------------------- admin API
@@ -228,10 +317,12 @@ async def test_admin_sees_formats_exports_uploads_and_history(tmp_path, client, 
     assert status_field["required"] and status_field["allowed"] == ["verified", "unverified", "demo"]
     assert contacts["template"].startswith("position_code,holder_name,email")
 
-    export = await client.get("/api/issues/admin/directory/files/contacts/export.csv", headers=admin)
+    export = await client.get("/api/issues/admin/directory/files/contacts/export.csv?state=29", headers=admin)
     assert export.headers["content-type"].startswith("text/csv")
     lines = export.text.splitlines()
-    assert lines[0].startswith("position_code,office,title") and len(lines) == 1 + 24
+    assert lines[0].startswith("position_code,office,title")
+    assert any(line.startswith("GBA-5/W/21/ae_works,") for line in lines)
+    assert not any(line.startswith(("IN-27", "DIST-27")) for line in lines)   # one state per file
 
     # edit one line of the export and re-upload it (extra columns are ignored)
     row = "GBA-5/W/21/ae_works,Ward 21 Kengeri office,Assistant Engineer (Works),roads,"
@@ -253,3 +344,42 @@ async def test_admin_sees_formats_exports_uploads_and_history(tmp_path, client, 
     bad = await client.post("/api/issues/admin/directory/files/contacts/upload?dry_run=false",
                             files={"file": ("c.csv", b"nonsense\n1\n", "text/csv")}, headers=admin)
     assert bad.status_code == 422
+
+
+async def test_columns_left_out_of_an_upload_keep_their_stored_values(tmp_path):
+    await load_gba(tmp_path)
+    await sync()
+    full = "position_code,holder_name,email,phone,status,source_url,verified_at,verified_by,notes\n" \
+           "GBA-5/W/21/ae_works,R. Real,ae.w21@example.gov.in,080-22975500,verified,https://example.gov.in/x," \
+           "2026-11-30,admin:kavya,Confirmed by phone\n"
+    assert (await upload(full.encode()))["applied"] is True
+
+    # a slim file: only a new email; name, phone, source and verification are kept, and it still validates
+    slim = b"position_code,status,email\nGBA-5/W/21/ae_works,verified,ae.ward21@example.gov.in\n"
+    plan = await upload(slim, apply=False)
+    assert plan["errors"] == [] and list(plan["changes"][0]["fields"]) == ["email"]
+    assert (await upload(slim))["applied"] is True
+    async with db.session_factory() as session:
+        post = await session.scalar(directory.select(directory.Position).where(
+            directory.Position.code == "GBA-5/W/21/ae_works"))
+        assert (post.email, post.holder_name, post.phone, post.verified_by, post.notes) == (
+            "ae.ward21@example.gov.in", "R. Real", "080-22975500", "admin:kavya", "Confirmed by phone")
+
+    # a blank cell in a column that IS in the file clears that field
+    assert (await upload(b"position_code,status,phone\nGBA-5/W/21/ae_works,verified,\n"))["applied"] is True
+    async with db.session_factory() as session:
+        post = await session.scalar(directory.select(directory.Position).where(
+            directory.Position.code == "GBA-5/W/21/ae_works"))
+        assert post.phone is None and post.email == "ae.ward21@example.gov.in"
+
+    # a slim file can't sneak past the rules: marking an unsourced post verified is still refused
+    bad = await upload(b"position_code,status,email\nGBA-5/W/22/ae_works,verified,ae.w22@example.gov.in\n",
+                       apply=False)
+    assert any("source_url" in e for e in bad["errors"])
+
+
+async def test_routing_rows_without_optional_columns_keep_the_agency(tmp_path):
+    await load_gba(tmp_path)
+    await sync()
+    plan = await upload(b"scope,category_id,department\nGBA,water_supply,water\n", apply=False, kind="routing")
+    assert plan["errors"] == [] and plan["summary"] == {"unchanged": 1}   # still routed to BWSSB

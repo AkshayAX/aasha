@@ -5,6 +5,7 @@ ward,ward_officer,general,Ward Officer
 zone,ee_roads,roads,Executive Engineer (Roads)
 zone,ee_swd,swd,Executive Engineer (Storm Water Drains)
 zone,ee_electrical,electrical,Executive Engineer (Electrical)
+zone,ee_water,water,Executive Engineer (Water Supply)
 zone,zonal_health_officer,swm,Zonal Health Officer
 zone,range_forest_officer,forest,Range Forest Officer
 zone,ad_animal_husbandry,animal_husbandry,Assistant Director (Animal Husbandry)
@@ -12,8 +13,21 @@ zone,joint_commissioner,general,Joint Commissioner (Zone)
 corporation,chief_engineer_roads,roads,Chief Engineer (Roads)
 corporation,chief_engineer_swd,swd,Chief Engineer (Storm Water Drains)
 corporation,chief_engineer_electrical,electrical,Chief Engineer (Electrical)
+corporation,chief_engineer_water,water,Chief Engineer (Water Supply)
 corporation,chief_health_officer,swm,Chief Health Officer
-corporation,dcf,forest,Deputy Conservator of Forests
+corporation,dcf,forest,Deputy Conservator of Forests (Urban Forestry)
 corporation,jd_animal_husbandry,animal_husbandry,Joint Director (Animal Husbandry)
 corporation,commissioner,general,Commissioner
+municipality,municipal_engineer,roads,Municipal Engineer
+municipality,engineer_drains,swd,Assistant Engineer (Drains)
+municipality,electrical_engineer,electrical,Electrical Engineer
+municipality,water_engineer,water,Water Supply Engineer
+municipality,sanitary_inspector,swm,Health Officer / Sanitary Inspector
+municipality,tree_officer,forest,Horticulture / Tree Officer
+municipality,veterinary_officer,animal_husbandry,Veterinary Officer
+municipality,chief_officer,general,Commissioner / Chief Officer
 agency,grievance_cell,water,Grievance Cell
+district,zp_ceo,general,Chief Executive Officer (Zilla Parishad)
+district,collector,general,District Collector / Deputy Commissioner
+state,director_municipal_admin,general,Director of Municipal Administration
+state,secretary_urban_development,general,Principal Secretary (Urban Development)

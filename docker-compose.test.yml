@@ -32,5 +32,9 @@ services:
   agent-tests:
     build: { context: ./services, target: test, args: { SERVICE: agent_service } }
 
+  funds-tests:
+    <<: *tests
+    build: { context: ./services, target: test, args: { SERVICE: funds_service } }
+
   analytics-tests:
     build: { context: ./services, target: test, args: { SERVICE: analytics_service } }

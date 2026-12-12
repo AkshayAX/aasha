@@ -20,6 +20,9 @@ export function Layout() {
           </span>
         </Link>
         <div className="topbar-right">
+          <Link to="/support" className="support-chip" title="Support Aasha: every rupee is public">
+            <Icon name="heart" size={16} /> <span>Support</span>
+          </Link>
           <select className="lang-select" value={lang} onChange={(e) => setLang(e.target.value)} aria-label={t("language")}>
             {languages.map((l) => (
               <option key={l.code} value={l.code}>{l.native}{l.code !== "en" ? ` · ${l.name}` : ""}</option>

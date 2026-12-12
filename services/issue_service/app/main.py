@@ -4,13 +4,12 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import date, datetime, time
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-import httpx
-from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, FastAPI, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, select, text
@@ -21,10 +20,10 @@ from aasha_common.auth import CurrentUser, optional_user, require_admin, require
 from aasha_common.config import BaseServiceSettings
 from aasha_common.db import Database
 
-from . import directory
+from . import boundaries, digest, directory, mailer
 from .directory import responsible_for
 from .geo import build_geocoder, locate, ward_at
-from .models import Area, BoundaryDataset, Category, DirectoryImport, Issue, Report, Ward
+from .models import Area, BoundaryDataset, Category, DigestRun, DirectoryImport, Issue, OutboundMail, Report, Ward
 from .schemas import (
     AreaOut,
     CategoryOut,
@@ -42,7 +41,7 @@ from .schemas import (
     WardDetailOut,
     WardOut,
 )
-from .service import IssueService, ReputationChange, issue_out, utcnow
+from .service import IssueService, issue_out, utcnow
 from .storage import ALLOWED_TYPES, build_storage
 
 log = logging.getLogger(__name__)
@@ -60,20 +59,52 @@ class Settings(BaseServiceSettings):
     s3_public_base_url: str | None = None
     # Ward boundaries (app/boundaries.py): files are cached here; `bootstrap` loads these datasets when missing.
     boundaries_dir: str = "/data/boundaries"
-    boundaries_autoload: str = "gba_wards_2025"  # comma-separated dataset keys; empty disables
-    boundaries_states: str = "29"                 # LGD state codes for all-India layers; "all" = everything
+    # A fresh install loads urban wards for all of India (SBM) plus Bengaluru's newer GBA 2025 map.
+    boundaries_autoload: str = "gba_wards_2025,sbm_wards"  # comma-separated dataset keys; empty disables
+    boundaries_states: str = "all"                          # LGD state codes for all-India layers, or "all"
     # Responsible-office directory (app/directory.py, reference/directory/)
     directory_stale_days: int = 180               # verified contacts older than this are flagged for re-checking
     directory_allow_demo: bool = True             # demo contacts in previews; never outside development
     directory_demo_email: str | None = None       # where placeholder contacts point (set in .env, never committed)
 
+    # Mail and digests (app/digest.py, app/mailer.py)
+    public_base_url: str = "http://localhost:3000"   # links in mails; photos are embedded while this is localhost
+    mail_transport: Literal["outbox", "smtp", "ses"] = "outbox"   # outbox: write .eml files, send nothing
+    mail_from: str = "Aasha <noreply@aasha.invalid>"
+    mail_reply_to: str | None = None
+    mail_outbox_dir: str = "/data/mail-outbox"
+    mail_rate_per_sec: float = 1.0
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    ses_region: str | None = None
+    # Automatic daily / monthly digests. Off by default: digests go out only when an admin sends them.
+    digest_auto_send: bool = False
+    digest_timezone: str = "Asia/Kolkata"
+    digest_daily_at: str = "08:00"
+    digest_monthly_day: int = 1
+
     @property
     def demo_contacts(self) -> bool:
         return self.directory_allow_demo and self.is_dev
-    # Ward boundaries (app/boundaries.py): files are cached here; `bootstrap` loads these datasets when missing.
-    boundaries_dir: str = "/data/boundaries"
-    boundaries_autoload: str = "gba_wards_2025"  # comma-separated dataset keys; empty disables
-    boundaries_states: str = "29"                 # LGD state codes for all-India layers; "all" = everything
+
+    def digest_config(self) -> "digest.DigestConfig":
+        return digest.DigestConfig(public_base_url=self.public_base_url, timezone=self.digest_timezone,
+                                   allow_demo=self.demo_contacts)
+
+    def mail_config(self) -> "mailer.MailConfig":
+        return mailer.MailConfig(
+            transport=self.mail_transport, mail_from=self.mail_from, reply_to=self.mail_reply_to,
+            outbox_dir=self.mail_outbox_dir, upload_dir=self.upload_dir, rate_per_sec=self.mail_rate_per_sec,
+            smtp_host=self.smtp_host, smtp_port=self.smtp_port, smtp_user=self.smtp_user,
+            smtp_password=self.smtp_password, ses_region=self.ses_region)
+
+    def schedule(self) -> "mailer.Schedule":
+        hh, mm = (int(x) for x in self.digest_daily_at.split(":"))
+        return mailer.Schedule(enabled=self.digest_auto_send, daily_at=time(hh, mm),
+                               monthly_day=self.digest_monthly_day)
+
     geocoder_provider: str = "local"
     geocoder_max_km: float = 25.0
     nominatim_url: str = "https://nominatim.openstreetmap.org"
@@ -104,19 +135,6 @@ router = APIRouter(prefix="/api/issues")
 
 async def get_service(session: AsyncSession = Depends(db.session)) -> IssueService:
     return IssueService(session, geocoder)
-
-
-async def push_reputation(changes: list[ReputationChange]) -> None:
-    """Best effort: reputation is a side effect and must never fail the user's request."""
-    if not changes:
-        return
-    async with httpx.AsyncClient(base_url=settings.user_service_url, timeout=5) as client:
-        for c in changes:
-            try:
-                await client.post(f"/internal/users/{c.user_id}/reputation",
-                                  json={"delta": c.delta, "reason": c.reason, "ref": c.ref})
-            except httpx.HTTPError as exc:
-                log.warning("reputation update failed for %s: %s", c.user_id, exc)
 
 
 # ---------------- reference data ----------------
@@ -219,9 +237,13 @@ async def ward_detail(ward_id: int, session: AsyncSession = Depends(db.session))
 
 @router.get("/directory/coverage")
 async def directory_coverage(session: AsyncSession = Depends(db.session)) -> dict:
-    """How much of the responsible-office directory has verified contacts (published for transparency)."""
+    """How much of the national responsible-office directory has verified contacts, per state (published for
+    transparency)."""
     rows = await session.execute(text("""
-        SELECT a.code, a.name, count(DISTINCT o.id) FILTER (WHERE o.kind = 'ward') AS ward_offices,
+        SELECT a.state_code AS code,
+               count(DISTINCT o.id) FILTER (WHERE o.kind IN ('corporation', 'municipality')) AS bodies,
+               count(DISTINCT o.id) FILTER (WHERE o.kind = 'ward') AS ward_offices,
+               count(DISTINCT o.id) FILTER (WHERE o.kind = 'district') AS districts,
                count(p.id) AS posts,
                count(p.id) FILTER (WHERE p.contact_status = 'verified') AS verified,
                count(p.id) FILTER (WHERE p.contact_status = 'demo') AS demo,
@@ -229,9 +251,11 @@ async def directory_coverage(session: AsyncSession = Depends(db.session)) -> dic
         FROM agencies a
         JOIN offices o ON o.agency_id = a.id AND o.active
         JOIN positions p ON p.office_id = o.id AND p.active
-        GROUP BY a.code, a.name ORDER BY a.code"""))
-    last = await session.scalar(select(DirectoryImport).order_by(DirectoryImport.imported_at.desc()).limit(1))
-    return {"agencies": [dict(r._mapping) for r in rows],
+        GROUP BY a.state_code"""))
+    regions = [dict(r._mapping) | {"name": boundaries.LGD_STATES.get(r.code or "", "Unassigned")} for r in rows]
+    last = await session.scalar(select(DirectoryImport).where(DirectoryImport.kind == "sync")
+                                .order_by(DirectoryImport.imported_at.desc()).limit(1))
+    return {"regions": sorted(regions, key=lambda r: -r["posts"]),
             "last_sync": last.imported_at if last else None,
             "policy": "Mail is sent only to verified contacts; others are held for review."}
 
@@ -313,20 +337,18 @@ async def nearby(lat: float, lng: float, category: str | None = None, radius_m: 
 
 
 @router.post("/reports", response_model=ReportCreatedOut, status_code=201)
-async def create_report(body: ReportCreate, tasks: BackgroundTasks, user: CurrentUser = Depends(require_user),
+async def create_report(body: ReportCreate, user: CurrentUser = Depends(require_user),
                         svc: IssueService = Depends(get_service)):
     result = await svc.create_report(user, body)
     await svc.session.commit()
-    tasks.add_task(push_reputation, svc.reputation)
     return result
 
 
 @router.delete("/reports/{report_id}", response_model=IssueOut)
-async def withdraw_report(report_id: uuid.UUID, tasks: BackgroundTasks, user: CurrentUser = Depends(require_user),
+async def withdraw_report(report_id: uuid.UUID, user: CurrentUser = Depends(require_user),
                           svc: IssueService = Depends(get_service)):
     issue = await svc.withdraw_report(user, report_id)
     await svc.session.commit()
-    tasks.add_task(push_reputation, svc.reputation)
     return issue_out(issue)
 
 
@@ -345,11 +367,10 @@ async def patch_issue(issue_id: uuid.UUID, body: IssuePatch, user: CurrentUser =
 
 
 @router.post("/{issue_id}/votes", response_model=VoteOut)
-async def vote(issue_id: uuid.UUID, body: VoteIn, tasks: BackgroundTasks, user: CurrentUser = Depends(require_user),
+async def vote(issue_id: uuid.UUID, body: VoteIn, user: CurrentUser = Depends(require_user),
                svc: IssueService = Depends(get_service)):
     issue, changed = await svc.vote(user, issue_id, body.vote)
     await svc.session.commit()
-    tasks.add_task(push_reputation, svc.reputation)
     return VoteOut(issue=issue_out(issue), status_changed=changed)
 
 
@@ -376,41 +397,6 @@ async def responsible(issue_id: uuid.UUID, svc: IssueService = Depends(get_servi
     return await _responsibility_out(svc.session, issue, settings.demo_contacts)
 
 
-@router.get("/digests/preview")
-async def digest_preview(level: Literal["local", "higher"] = "local",
-                         session: AsyncSession = Depends(db.session)) -> dict:
-    """What the scheduled mailer would send. Daily (`local`): each ward-level recipient gets its open complaints.
-    Monthly (`higher`): zone Joint Commissioners / corporation Commissioners get their area's open complaints.
-    Complaints with no verified recipient are listed under `held_for_review` instead of being guessed."""
-    since = utcnow() - (timedelta(days=1) if level == "local" else timedelta(days=30))
-    issues = (await session.scalars(select(Issue).where(Issue.status == "open", Issue.ward_id.is_not(None))
-                                    .order_by(Issue.reporters_count.desc()).limit(2000))).unique().all()
-    mails: dict[str, dict] = {}
-    held: dict[str, int] = {}
-    for issue in issues:
-        r = await responsible_for(session, issue)
-        chain = r.chain if level == "local" else [
-            s for s in r.chain if s.position.department == "general" and s.level >= 2]
-        to = next((s for s in chain if s.deliverable or (settings.demo_contacts and s.demo_deliverable)), None)
-        if to is None:
-            reason = "needs_contact" if r.status == "routed" else r.status
-            held[reason] = held.get(reason, 0) + 1
-            continue
-        mail = mails.setdefault(to.position.code, {
-            "to": to.position.email, "post": to.position.title, "office": to.office.name,
-            "contact_status": to.position.contact_status, "issues": []})
-        mail["issues"].append({"code": issue.code, "title": issue.title, "category": issue.category_id,
-                               "ward": f"{issue.ward.number} {issue.ward.name}", "reporters": issue.reporters_count,
-                               "new": issue.created_at >= since,
-                               "days_open": (utcnow() - issue.created_at).days})
-    for m in mails.values():
-        m["subject"] = (f"Aasha {'daily' if level == 'local' else 'monthly'} digest: {len(m['issues'])} open "
-                        f"complaint{'s' if len(m['issues']) != 1 else ''} - {m['office']}")
-    return {"level": level, "since": since, "mail_count": len(mails), "mails": list(mails.values()),
-            "held_for_review": held,
-            "note": "Preview only: nothing is sent. Real mail goes only to verified contacts."}
-
-
 # ---------------- admin: directory data (contacts, routing) ----------------
 admin = APIRouter(prefix="/api/issues/admin", dependencies=[Depends(require_admin)], tags=["admin"])
 FileKind = Literal["contacts", "routing"]
@@ -433,10 +419,12 @@ async def directory_template(kind: FileKind) -> PlainTextResponse:
 
 
 @admin.get("/directory/files/{kind}/export.csv")
-async def directory_export(kind: FileKind, session: AsyncSession = Depends(db.session)) -> PlainTextResponse:
-    """Current data in the upload format: download, edit in a spreadsheet, upload."""
+async def directory_export(kind: FileKind, state: str | None = Query(None, description="LGD state code, e.g. 29"),
+                           session: AsyncSession = Depends(db.session)) -> PlainTextResponse:
+    """Current data in the upload format: download, edit in a spreadsheet, upload. Contacts: one state per file."""
     stamp = utcnow().strftime("%Y%m%d")
-    return _csv(await directory.export_csv(session, kind), f"{kind}-{stamp}.csv")
+    suffix = f"-state{state}" if state else ""
+    return _csv(await directory.export_csv(session, kind, state), f"{kind}{suffix}-{stamp}.csv")
 
 
 @admin.post("/directory/files/{kind}/upload")
@@ -477,6 +465,102 @@ async def directory_import_file(import_id: int, session: AsyncSession = Depends(
     if row is None or row.content is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No stored file for this import")
     return _csv(row.content, row.filename or f"import-{import_id}.csv")
+
+
+# ---------------- admin: digests and mail ----------------
+DigestKind = Literal["daily", "monthly"]
+
+
+def _period_day(kind: str, period: date | None) -> date:
+    today = datetime.now(digest.DigestConfig(timezone=settings.digest_timezone).tz).date()
+    if kind == "daily":
+        return period or today
+    return (period or digest.previous_month(today)).replace(day=1)
+
+
+@admin.get("/digests/preview")
+async def digests_preview(kind: DigestKind = "daily", period: date | None = None,
+                          session: AsyncSession = Depends(db.session)) -> dict:
+    """Who would get which digest for a period (default: today / last month). Nothing is written or sent."""
+    return await digest.preview(session, kind, _period_day(kind, period), settings.digest_config()) | {
+        "transport": settings.mail_transport}
+
+
+@admin.get("/digests/preview/{position_code:path}.html")
+async def digest_preview_html(position_code: str, kind: DigestKind = "daily", period: date | None = None,
+                              session: AsyncSession = Depends(db.session)) -> Response:
+    """The mail exactly as rendered (inline photos shown from their URL instead of cid: parts)."""
+    rendered = await digest.render_one(session, kind, _period_day(kind, period), position_code,
+                                       settings.digest_config())
+    if rendered is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This post gets no digest for that period")
+    html = rendered.html
+    for img in rendered.inline_images:
+        html = html.replace(f"cid:{img['cid']}", img["url"])
+    return Response(html, media_type="text/html; charset=utf-8",
+                    headers={"Content-Security-Policy": "default-src 'none'; img-src 'self' https: data:; "
+                             "style-src 'unsafe-inline'"})
+
+
+@admin.post("/digests/run")
+async def digests_run(kind: DigestKind = "daily", period: date | None = None, again: bool = False,
+                      user: CurrentUser = Depends(require_admin),
+                      session: AsyncSession = Depends(db.session)) -> dict:
+    """Build and queue a digest now (the worker sends it within a minute). Once per period unless `again`."""
+    result = await digest.enqueue(session, kind, _period_day(kind, period), settings.digest_config(),
+                                  actor=user.nickname, again=again)
+    log.warning("digest %s run by %s: %s", kind, user.nickname, result)
+    return result | {"transport": settings.mail_transport}
+
+
+@admin.post("/digests/send-now")
+async def digests_send_now(kind: DigestKind = "daily", position_code: str | None = None,
+                           user: CurrentUser = Depends(require_admin),
+                           session: AsyncSession = Depends(db.session)) -> dict:
+    """Build a fresh copy of the digest (all posts, or one) and send it right away instead of waiting for the
+    worker. Recorded as a new run, so the scheduled mails are unaffected."""
+    if position_code is None and settings.mail_transport != "outbox" and not settings.is_dev:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Send-now for every post is disabled in production")
+    result = await digest.enqueue(session, kind, _period_day(kind, None), settings.digest_config(),
+                                  actor=user.nickname, again=True, only=position_code)
+    if position_code and not result.get("mails"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "This post gets no digest for that period")
+    cfg = settings.mail_config()
+    counts = await mailer.send_due(db.session_factory, mailer.transport_for(cfg), cfg, ids=result["mail_ids"])
+    mails = await session.scalars(select(OutboundMail).where(OutboundMail.id.in_(result["mail_ids"])))
+    log.warning("digest %s sent now by %s (%s): %s", kind, user.nickname, position_code or "all posts", counts)
+    return {"kind": kind, "period": result["period"], "run": result["run"], "transport": settings.mail_transport,
+            "counts": counts, "mails": [{"to": m.to_email, "subject": m.subject, "status": m.status,
+                                          "error": m.last_error} for m in mails]}
+
+
+@admin.get("/mail/outbox")
+async def mail_outbox(session: AsyncSession = Depends(db.session)) -> dict:
+    mails = await session.scalars(select(OutboundMail).order_by(OutboundMail.created_at.desc()).limit(100))
+    runs = await session.scalars(select(DigestRun).order_by(DigestRun.built_at.desc()).limit(20))
+    return {
+        "transport": settings.mail_transport,
+        "auto_send": settings.digest_auto_send, "daily_at": settings.digest_daily_at,
+        "monthly_day": settings.digest_monthly_day, "timezone": settings.digest_timezone,
+        "mails": [{"id": m.id, "kind": m.kind, "period": m.period, "to": m.to_email, "subject": m.subject,
+                   "contact_status": m.contact_status, "issues": m.issue_count, "status": m.status,
+                   "attempts": m.attempts, "last_error": m.last_error, "created_at": m.created_at,
+                   "sent_at": m.sent_at, "next_attempt_at": m.next_attempt_at} for m in mails],
+        "runs": [{"kind": r.kind, "period": r.period, "run": r.run, "actor": r.actor, "built_at": r.built_at,
+                  "mails": r.mails, "issues": r.issues, "held": r.held} for r in runs],
+    }
+
+
+@admin.post("/mail/{mail_id}/retry")
+async def mail_retry(mail_id: uuid.UUID, session: AsyncSession = Depends(db.session)) -> dict:
+    mail = await session.get(OutboundMail, mail_id)
+    if mail is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such mail")
+    if mail.status == "sent":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Already sent")
+    mail.status, mail.attempts, mail.next_attempt_at, mail.last_error = "queued", 0, utcnow(), None
+    await session.commit()
+    return {"id": mail.id, "status": mail.status}
 
 
 app.include_router(admin)

@@ -13,6 +13,40 @@ export interface User {
   role?: "citizen" | "admin";
 }
 
+export interface OtpSent {
+  provider: "sns" | "test" | "mock" | "log";
+  masked_phone: string;
+  expires_in: number;
+  resend_after: number;
+  demo_code: string | null;
+}
+
+export interface LeaderRow { rank: number; nickname: string; points: number; level: string | null }
+
+export interface BadgeProgress {
+  id: string;
+  name: string;
+  description: string;
+  unit: string;
+  tier: number;
+  tier_name: "bronze" | "silver" | "gold" | null;
+  awarded_at: string | null;
+  count: number;
+  next_at: number | null;
+  thresholds: number[];
+}
+
+export interface Rewards {
+  nickname: string;
+  points: number;
+  level: { level: number; name: string; floor: number; next: { name: string; at: number; remaining: number } | null };
+  badges: BadgeProgress[];
+  history?: { points: number; rule: string; label: string; issue_code: string | null; issue_id: string | null;
+    note: string | null; earned_at: string }[];
+  rules?: { id: string; points: number; label: string }[];
+  daily_cap?: number;
+}
+
 export interface FileSpec {
   kind: "contacts" | "routing";
   title: string;
@@ -28,6 +62,27 @@ export interface UploadResult {
   changes: { key: string; title?: string; office?: string; fields: Record<string, [string | null, string | null]> }[];
   applied: boolean;
   dry_run: boolean;
+}
+
+export interface DigestPreview {
+  kind: "daily" | "monthly";
+  period: string;
+  transport: string;
+  held_for_review: Record<string, number>;
+  mails: { position_code: string; post: string; holder: string | null; office: string; to: string;
+    contact_status: string; issues: number; subject: string }[];
+}
+
+export interface MailBox {
+  transport: string;
+  auto_send: boolean;
+  daily_at: string;
+  monthly_day: number;
+  mails: { id: string; kind: string; period: string; to: string; subject: string; contact_status: string;
+    issues: number; status: string; attempts: number; last_error: string | null; created_at: string;
+    sent_at: string | null }[];
+  runs: { kind: string; period: string; run: number; actor: string; built_at: string; mails: number;
+    issues: number; held: Record<string, number> }[];
 }
 
 export interface DirectoryImport {
@@ -247,14 +302,18 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
 
 export const Api = {
   register: (b: { phone: string; real_name: string; nickname: string; preferred_language: Lang }) =>
-    api<{ provider: string; demo_code: string | null }>("/api/users/auth/register", { method: "POST", json: b }),
+    api<OtpSent>("/api/users/auth/register", { method: "POST", json: b }),
   login: (phone: string) =>
-    api<{ provider: string; demo_code: string | null }>("/api/users/auth/login", { method: "POST", json: { phone } }),
+    api<OtpSent>("/api/users/auth/login", { method: "POST", json: { phone } }),
   verify: (phone: string, code: string) =>
     api<{ access_token: string; user: User }>("/api/users/auth/verify", { method: "POST", json: { phone, code } }),
+  authOptions: () => api<{ sms: boolean; demo_numbers: string[]; demo_code: string | null }>("/api/users/auth/options"),
   me: () => api<User>("/api/users/me"),
   patchMe: (b: Partial<Pick<User, "real_name" | "preferred_language">>) => api<User>("/api/users/me", { method: "PATCH", json: b }),
-  leaderboard: () => api<{ nickname: string; reputation: number }[]>("/api/users/leaderboard"),
+  leaderboard: (period: "week" | "month" | "all" = "all", state?: string) =>
+    api<LeaderRow[]>(`/api/users/leaderboard?period=${period}${state ? `&state=${state}` : ""}&limit=20`),
+  myRewards: () => api<Rewards>("/api/users/me/rewards"),
+  publicRewards: (nickname: string) => api<Rewards>(`/api/users/profile/${encodeURIComponent(nickname)}/rewards`),
 
   categories: () => api<Category[]>("/api/issues/categories"),
   issues: (params: Record<string, string | number | boolean | undefined>) => {
@@ -279,8 +338,22 @@ export const Api = {
         { method: "POST", body: fd });
     },
     imports: () => api<DirectoryImport[]>("/api/issues/admin/directory/imports"),
-    coverage: () => api<{ agencies: { code: string; name: string; ward_offices: number; posts: number; verified: number;
-      demo: number; oldest_verification: string | null }[]; last_sync: string | null }>("/api/issues/directory/coverage"),
+    digestPreview: (kind: "daily" | "monthly") => api<DigestPreview>(`/api/issues/admin/digests/preview?kind=${kind}`),
+    digestHtml: (kind: "daily" | "monthly", positionCode: string) =>
+      api<Blob>(`/api/issues/admin/digests/preview/${positionCode}.html?kind=${kind}`).then((b) => b.text()),
+    digestRun: (kind: "daily" | "monthly", again: boolean) =>
+      api<{ status: string; mails?: number; run?: number }>(
+        `/api/issues/admin/digests/run?kind=${kind}&again=${again}`, { method: "POST" }),
+    digestSendNow: (kind: "daily" | "monthly", positionCode?: string) =>
+      api<{ transport: string; counts: Record<string, number>;
+        mails: { to: string; subject: string; status: string; error: string | null }[] }>(
+        `/api/issues/admin/digests/send-now?kind=${kind}` +
+          (positionCode ? `&position_code=${encodeURIComponent(positionCode)}` : ""), { method: "POST" }),
+    outbox: () => api<MailBox>("/api/issues/admin/mail/outbox"),
+    retryMail: (id: string) => api<{ status: string }>(`/api/issues/admin/mail/${id}/retry`, { method: "POST" }),
+    coverage: () => api<{ regions: { code: string | null; name: string; bodies: number; ward_offices: number;
+      districts: number; posts: number; verified: number; demo: number; oldest_verification: string | null }[];
+      last_sync: string | null }>("/api/issues/directory/coverage"),
     /** Authenticated file download (template, export, an import's original file). */
     download: async (path: string, filename: string) => {
       const blob = await api<Blob>(path);
@@ -344,3 +417,88 @@ export interface Summary {
   by_region: { state: string; city: string; area: string; area_id: number | null; open: number; resolved: number; reports: number }[];
   by_state: { state: string; open: number; resolved: number }[];
 }
+
+// ---------------- funds: donations and the public ledger ----------------
+export interface FundsOrg {
+  name: string | null;
+  registration: string | null;
+  tax_deductible: boolean;
+  registration_80g: string | null;
+  contact_email: string | null;
+}
+
+export type PaymentMode = "demo" | "test" | "live";
+
+export interface FundsConfig {
+  provider: "demo" | "razorpay";
+  mode: PaymentMode;
+  webhooks: boolean;
+  key_id: string | null;
+  currency: string;
+  min_rupees: number;
+  max_rupees: number;
+  presets: number[];
+  org: FundsOrg;
+}
+
+export interface DonationOrder {
+  donation_id: string;
+  provider: "demo" | "razorpay";
+  key_id: string | null;
+  order_id: string;
+  amount_paise: number;
+  receipt_number: string;
+  prefill: { name: string; email: string };
+}
+
+export interface DonationReceipt {
+  id: string;
+  receipt_number: string;
+  status: "created" | "paid" | "failed" | "refunded";
+  amount: number;
+  name: string;
+  paid_at: string | null;
+  method: string | null;
+  failure_reason: string | null;
+  org: FundsOrg;
+}
+
+export interface Ledger {
+  totals: { received: number; spent: number; balance: number; donations: number; donors: number };
+  months: { month: string; received: number; spent: number; donations: number }[];
+  spent_by_category: { category: string; amount: number }[];
+  donations: { receipt_number: string; date: string; amount: number; name: string | null }[];
+  spending: { id: number; date: string; category: string; description: string; payee: string; amount: number;
+    proof_url: string | null; voided: boolean; void_reason: string | null }[];
+  updated_at: string;
+  mode: PaymentMode;
+  org: FundsOrg;
+}
+
+export const Funds = {
+  config: () => api<FundsConfig>("/api/funds/config"),
+  donate: (b: { amount_rupees: number; name: string; email: string; show_name: boolean; indian_declaration: boolean }) =>
+    api<DonationOrder>("/api/funds/donations", { method: "POST", json: b }),
+  checkout: (id: string, b: { payment_id: string; order_id: string; signature: string }) =>
+    api<DonationReceipt>(`/api/funds/donations/${id}/checkout`, { method: "POST", json: b }),
+  demoPay: (id: string) => api<DonationReceipt>(`/api/funds/donations/${id}/demo-pay`, { method: "POST" }),
+  receipt: (id: string) => api<DonationReceipt>(`/api/funds/donations/${id}`),
+  ledger: () => api<Ledger>("/api/funds/ledger"),
+  adminDonations: () => api<{ id: string; receipt_number: string; created_at: string; amount: number; status: string;
+    name: string; email: string; method: string | null; failure_reason: string | null }[]>("/api/funds/admin/donations"),
+  adminSummary: () => api<{ provider: string; mode: PaymentMode; webhooks: boolean; categories: string[] }>(
+    "/api/funds/admin/summary"),
+  addSpending: (b: { spent_on: string; category: string; description: string; payee: string; amount_rupees: number;
+    proof_url: string | null }) => api<{ id: number }>("/api/funds/admin/spending", { method: "POST", json: b }),
+  voidSpending: (id: number, reason: string) =>
+    api<{ id: number }>(`/api/funds/admin/spending/${id}/void`, { method: "POST", json: { reason } }),
+};
+
+export const inr = (n: number) =>
+  `₹${n.toLocaleString("en-IN", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
+
+/** Shown on every money page unless real payments are on. */
+export const PAYMENT_MODE_NOTE: Record<Exclude<PaymentMode, "live">, string> = {
+  demo: "Demo mode: payments are simulated and no money moves. Figures here are demo data.",
+  test: "Test mode: payments run through Razorpay's test system and no money moves. Figures here are test data.",
+};

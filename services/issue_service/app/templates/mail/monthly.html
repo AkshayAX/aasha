@@ -1,0 +1,41 @@
+{% extends "_base.html" %}
+{% block title %}Monthly record · {{ office }}{% endblock %}
+{% block preheader %}{{ period_label }}: {{ opened }} opened, {{ resolved }} resolved, {{ pending }} still pending.{% endblock %}
+{% block kicker %}Monthly accountability record · {{ period_label }}{% endblock %}
+{% block body %}
+<tr><td style="padding:14px 24px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>
+    {% for label, value, color in [("Opened", opened, "#1c1a16"), ("Resolved", resolved, "#233d6b"), ("Still pending", pending, "#b3352d"), ("Median days to fix", median_fix if median_fix is not none else "–", "#9a5d0b")] %}
+    <td width="25%" style="padding:10px 8px;border:1px solid #e4dfd3;background:#ffffff;text-align:center;">
+      <div style="font-size:24px;font-weight:bold;color:{{ color }};">{{ value }}</div>
+      <div style="font-size:12px;color:#625d53;">{{ label }}</div>
+    </td>
+    {% endfor %}
+  </tr></table>
+  <p style="font-size:14px;line-height:1.5;margin:14px 0 0;">
+    Complaints in your jurisdiction during {{ period_label }}{% if over_30 %}; <strong>{{ over_30 }}</strong>
+    have been pending for more than 30 days{% endif %}. Ward officers receive the individual complaints daily.
+  </p>
+</td></tr>
+<tr><td style="padding:4px 24px 10px;">
+  <div style="font-size:13px;font-weight:bold;letter-spacing:.04em;color:#625d53;margin:8px 0;">BY WARD</div>
+  <table role="presentation" width="100%" cellpadding="6" cellspacing="0" style="font-size:13px;border-collapse:collapse;">
+    <tr style="background:#ece8de;"><th align="left">Ward</th><th align="right">Opened</th><th align="right">Resolved</th><th align="right">Pending</th><th align="right">Oldest (days)</th></tr>
+    {% for w in wards %}
+    <tr style="border-bottom:1px solid #e4dfd3;">
+      <td>{{ w.ward }}</td><td align="right">{{ w.opened }}</td><td align="right">{{ w.resolved }}</td>
+      <td align="right" style="{% if w.pending %}font-weight:bold;{% endif %}">{{ w.pending }}</td>
+      <td align="right" style="{% if w.oldest > 30 %}color:#b3352d;font-weight:bold;{% endif %}">{{ w.oldest or "–" }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+</td></tr>
+{% if rows %}
+<tr><td style="padding:4px 24px 0;">
+  <div style="font-size:13px;font-weight:bold;letter-spacing:.04em;color:#625d53;margin:8px 0;">LONGEST PENDING</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+    {% include "_issue_rows.html" %}
+  </table>
+</td></tr>
+{% endif %}
+{% endblock %}

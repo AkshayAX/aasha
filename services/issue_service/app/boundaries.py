@@ -214,16 +214,25 @@ async def _stage(session: AsyncSession, rows: list[tuple]) -> None:
     await raw.driver_connection.copy_records_to_table("ward_staging", records=rows, columns=list(_STAGE_COLUMNS))
 
 
+def _covers(loaded: str | None, wanted: str | None) -> bool:
+    """Was this file loaded for (at least) these states? NULL means every state."""
+    if loaded is None:
+        return True
+    return wanted is not None and set(wanted.split(",")) <= set(loaded.split(","))
+
+
 async def load(session: AsyncSession, ds: Dataset, path: Path, states: set[str] | None = None) -> dict:
     """Publish `path` as a new version of `ds` in one transaction. Idempotent for an unchanged file."""
     digest = await run_in_threadpool(sha256_of, path)
     if digest != ds.sha256:
         raise RuntimeError(f"{ds.key}: {path.name} does not match the pinned checksum; run `fetch` again")
+    wanted = None if not ds.state_column or states is None else ",".join(sorted(states))
     existing = (await session.execute(text(
-        "SELECT id, retired_at FROM boundary_datasets WHERE key = :k AND sha256 = :s"),
-        {"k": ds.key, "s": digest})).first()
-    if existing and existing.retired_at is None:
-        return {"dataset": ds.key, "status": "already loaded", "dataset_id": existing.id}
+        "SELECT id, retired_at, states FROM boundary_datasets WHERE key = :k AND sha256 = :s "
+        "ORDER BY retired_at IS NULL DESC, id DESC LIMIT 1"), {"k": ds.key, "s": digest})).first()
+    if existing and existing.retired_at is None and _covers(existing.states, wanted):
+        return {"dataset": ds.key, "status": "already loaded", "dataset_id": existing.id,
+                "states": existing.states or "all"}
 
     rows, stats = await run_in_threadpool(read_rows, ds, path, states)
     await _stage(session, rows)
@@ -232,13 +241,14 @@ async def load(session: AsyncSession, ds: Dataset, path: Path, states: set[str] 
 
     old_ids = [r[0] for r in await session.execute(text(
         "SELECT id FROM boundary_datasets WHERE key = :k AND retired_at IS NULL"), {"k": ds.key})]
-    if existing:  # re-activating an older file: replace its rows
+    if existing and existing.retired_at is not None and existing.states == wanted:  # re-activating an old file
         await session.execute(text("DELETE FROM boundary_datasets WHERE id = :i"), {"i": existing.id})
     dataset_id = await session.scalar(text("""
-        INSERT INTO boundary_datasets (key, title, version, source_url, licence, attribution, sha256, feature_count)
-        VALUES (:key, :title, :version, :source_url, :licence, :attribution, :sha256, 0) RETURNING id"""),
+        INSERT INTO boundary_datasets (key, title, version, source_url, licence, attribution, sha256, states,
+                                       feature_count)
+        VALUES (:key, :title, :version, :source_url, :licence, :attribution, :sha256, :states, 0) RETURNING id"""),
         {"key": ds.key, "title": ds.title, "version": ds.version, "source_url": ds.source_url,
-         "licence": ds.licence, "attribution": ds.attribution, "sha256": digest})
+         "licence": ds.licence, "attribution": ds.attribution, "sha256": digest, "states": wanted})
 
     # Repair, keep polygonal parts, drop empties; for duplicate keys keep the largest polygon.
     loaded = (await session.execute(text("""

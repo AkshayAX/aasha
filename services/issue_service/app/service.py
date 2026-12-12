@@ -11,15 +11,16 @@
 """
 import logging
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aasha_common.auth import CurrentUser
 
+from .events import emit, reporters
 from .geo import Geocoder, bbox_filter, haversine_sql, locate
 from .models import Category, Issue, IssueEvent, Report, Vote
 from .schemas import (
@@ -36,11 +37,6 @@ from .schemas import (
 )
 
 log = logging.getLogger(__name__)
-
-REP_NEW_ISSUE = 10
-REP_CONFIRM_ISSUE = 5
-REP_FIRST_VOTE = 2
-
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
@@ -64,18 +60,11 @@ def issue_out(issue: Issue, distance_m: float | None = None) -> IssueOut:
 
 
 @dataclass
-class ReputationChange:
-    user_id: uuid.UUID
-    delta: int
-    reason: str
-    ref: str
-
-
-@dataclass
 class IssueService:
+    """Lifecycle rules. Every outcome other services care about is also recorded as a domain event (events.emit),
+    in the same transaction: points and badges are computed from those events by user-service."""
     session: AsyncSession
     geocoder: Geocoder
-    reputation: list[ReputationChange] = field(default_factory=list)
 
     # ---------- lookups ----------
     async def category(self, category_id: str) -> Category:
@@ -166,14 +155,17 @@ class IssueService:
                     titles[body.language] = body.title_local.strip()
                     issue.titles = titles  # reassign so SQLAlchemy sees the JSON change
                 self._event(issue, "merged", user, now)
-                self.reputation.append(ReputationChange(user.id, REP_CONFIRM_ISSUE, "confirmed_issue", issue.code))
+                await self.session.flush()
+                report = await self.active_report(issue.id, user.id)
+                emit(self.session, "report.created", issue, now, report_id=report.id, user_id=user.id,
+                     has_photo=bool(body.photo_url), is_first=False, first_reporter_id=issue.created_by)
             issue.last_reported_at = now
             if issue.status == "resolved":
                 # Seeing it again means it isn't fixed: record an unresolved vote for this reporter.
                 self.session.add(Vote(issue_id=issue.id, user_id=user.id, vote="unresolved", created_at=now))
                 self._event(issue, "voted_unresolved", user, now, via="new_report")
                 await self.session.flush()
-                reopened = await self.recompute_status(issue, now, fresh_sighting=True)
+                reopened = await self.recompute_status(issue, now, fresh_sighting=True, sighted_by=user.id)
             await self.session.flush()
             report_id = existing.id if existing else (await self.active_report(issue.id, user.id)).id
             return ReportCreatedOut(merged=True, reopened=reopened, already_reported=existing is not None,
@@ -203,12 +195,14 @@ class IssueService:
         self._event(issue, "reported", user, now)
         await self.session.flush()
         await self.session.refresh(issue, ["category", "area", "ward"])
-        self.reputation.append(ReputationChange(user.id, REP_NEW_ISSUE, "new_issue", issue.code))
+        emit(self.session, "report.created", issue, now, report_id=report.id, user_id=user.id,
+             has_photo=bool(body.photo_url), is_first=True, first_reporter_id=user.id)
         return ReportCreatedOut(merged=False, reopened=False, already_reported=False,
                                 issue=issue_out(issue), report_id=report.id)
 
     # ---------- votes ----------
-    async def recompute_status(self, issue: Issue, now: datetime, *, fresh_sighting: bool = False) -> bool:
+    async def recompute_status(self, issue: Issue, now: datetime, *, fresh_sighting: bool = False,
+                               sighted_by: uuid.UUID | None = None) -> bool:
         """Apply the majority rule. Returns True if the status changed.
 
         `fresh_sighting`: someone just reported the problem again on the spot, so a tie reopens it.
@@ -222,11 +216,9 @@ class IssueService:
             .order_by(Vote.user_id, Vote.created_at.desc(), Vote.id.desc())
             .subquery()
         )
-        counts = dict((await self.session.execute(
-            select(latest.c.vote, func.count()).group_by(latest.c.vote)
-        )).all())
-        issue.resolved_votes = counts.get("resolved", 0)
-        issue.unresolved_votes = counts.get("unresolved", 0)
+        votes = dict((await self.session.execute(select(latest.c.user_id, latest.c.vote))).all())
+        issue.resolved_votes = sum(v == "resolved" for v in votes.values())
+        issue.unresolved_votes = sum(v == "unresolved" for v in votes.values())
 
         if issue.status == "withdrawn":
             return False
@@ -238,15 +230,19 @@ class IssueService:
             new_status = "open"
         if new_status == issue.status:
             return False
+        who = await reporters(self.session, issue)
         if new_status == "resolved":
             issue.resolved_at = now
             self._event(issue, "status_resolved", None, now,
                         resolved=issue.resolved_votes, unresolved=issue.unresolved_votes)
+            emit(self.session, "issue.resolved", issue, now, reporters=who, votes=votes)
         else:
             issue.reopened_count += 1
             issue.resolved_at = None
             self._event(issue, "status_reopened", None, now,
                         resolved=issue.resolved_votes, unresolved=issue.unresolved_votes)
+            emit(self.session, "issue.reopened", issue, now, reporters=who, votes=votes,
+                 sighted_by=sighted_by if fresh_sighting else None)
         issue.status = new_status
         return True
 
@@ -258,15 +254,10 @@ class IssueService:
             raise HTTPException(status.HTTP_409_CONFLICT, "This issue was withdrawn")
         if await self.active_report(issue.id, user.id) is None:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only citizens who reported this issue can vote on it")
-        first_vote = not await self.session.scalar(
-            select(func.count()).select_from(Vote).where(Vote.issue_id == issue.id, Vote.user_id == user.id)
-        )
         self.session.add(Vote(issue_id=issue.id, user_id=user.id, vote=value, created_at=now))
         self._event(issue, f"voted_{value}", user, now)
         await self.session.flush()
         changed = await self.recompute_status(issue, now)
-        if first_vote:
-            self.reputation.append(ReputationChange(user.id, REP_FIRST_VOTE, "verified_status", issue.code))
         return issue, changed
 
     # ---------- withdraw / edit ----------
@@ -291,9 +282,8 @@ class IssueService:
         if issue.reporters_count == 0:
             issue.status = "withdrawn"
         await self.session.flush()
+        emit(self.session, "report.withdrawn", issue, now, report_id=report.id, user_id=user.id)
         await self.recompute_status(issue, now)
-        self.reputation.append(ReputationChange(
-            user.id, -(REP_NEW_ISSUE if issue.created_by == user.id else REP_CONFIRM_ISSUE), "withdrawn", issue.code))
         return issue
 
     async def patch_issue(self, user: CurrentUser, issue_id: uuid.UUID, body: IssuePatch) -> Issue:

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{% block title %}{% endblock %}</title>
+</head>
+<body style="margin:0;padding:0;background:#f3f1ea;font-family:Arial,Helvetica,sans-serif;color:#1c1a16;">
+<span style="display:none;max-height:0;overflow:hidden;">{% block preheader %}{% endblock %}</span>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f1ea;">
+<tr><td align="center" style="padding:20px 10px;">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#fbfaf6;border:1px solid #e4dfd3;">
+  <tr><td style="background:#233d6b;padding:18px 24px;color:#ffffff;">
+    <div style="font-size:20px;font-weight:bold;">Aasha</div>
+    <div style="font-size:13px;opacity:.85;">{% block kicker %}{% endblock %}</div>
+  </td></tr>
+  {% if demo %}
+  <tr><td style="background:#fff4e0;border-bottom:1px solid #e9cf9f;padding:10px 24px;font-size:13px;color:#6b4508;">
+    <strong>Demo mail.</strong> The recipient below is a placeholder, not a real officer. In production this goes
+    only to a verified official contact.
+  </td></tr>
+  {% endif %}
+  <tr><td style="padding:20px 24px 4px;">
+    <div style="font-size:13px;color:#625d53;">To</div>
+    <div style="font-size:16px;font-weight:bold;">{{ post }}{% if holder %}, {{ holder }}{% endif %}</div>
+    <div style="font-size:14px;color:#625d53;">{{ office }}</div>
+  </td></tr>
+  {% block body %}{% endblock %}
+  <tr><td style="padding:18px 24px 22px;border-top:1px solid #e4dfd3;font-size:12px;line-height:1.5;color:#625d53;">
+    You receive this because complaints filed by citizens on Aasha are routed to your post by ward and
+    department. The same records are public on <a href="{{ dashboard }}" style="color:#233d6b;">the Aasha dashboard</a>.
+    Citizens' names and phone numbers are not shared. A complaint closes when the citizens who reported it confirm
+    the fix. If this post is not yours, reply to this mail so the directory can be corrected.<br>
+    Full list attached as CSV · generated {{ generated }} IST
+  </td></tr>
+</table>
+</td></tr>
+</table>
+</body>
+</html>

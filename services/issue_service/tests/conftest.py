@@ -44,7 +44,7 @@ def pytest_sessionfinish(session, exitstatus):
 async def clean_db():
     await truncate_all(db.engine, ["issue_events", "issue_votes", "reports", "issues", "wards", "boundary_datasets",
                                     "positions", "office_wards", "offices", "routing_rules", "agencies",
-                                    "directory_imports"])
+                                    "directory_imports", "outbound_mails", "digest_runs", "outbox_events"])
     yield
     await db.engine.dispose()
 

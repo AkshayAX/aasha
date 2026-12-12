@@ -1,6 +1,6 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Api } from "../api/client";
+import { Api, OtpSent } from "../api/client";
 import { ErrorNote } from "../components/common";
 import { Icon } from "../components/icons";
 import { useApp } from "../state/AppContext";
@@ -13,8 +13,19 @@ export default function Login() {
   const [phone, setPhone] = useState("");
   const [realName, setRealName] = useState("");
   const [nickname, setNickname] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [demoCode, setDemoCode] = useState<string | null>(null);
+  const [sent, setSent] = useState<OtpSent | null>(null);
+  const otpSent = sent !== null;
+  const setOtpSent = (on: boolean) => { if (!on) { setSent(null); setCode(""); } };
+  const [demo, setDemo] = useState<{ numbers: string[]; code: string | null }>({ numbers: [], code: null });
+  useEffect(() => {
+    Api.authOptions().then((o) => setDemo({ numbers: o.demo_numbers, code: o.demo_code })).catch(() => undefined);
+  }, []);
+  const [wait, setWait] = useState(0);   // seconds until "resend" is allowed
+  useEffect(() => {
+    if (wait <= 0) return;
+    const id = setTimeout(() => setWait((w) => w - 1), 1000);
+    return () => clearTimeout(id);
+  }, [wait]);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -31,15 +42,17 @@ export default function Login() {
     }
   };
 
+  const sendCode = () => run(async () => {
+    const res = mode === "login"
+      ? await Api.login(phone)
+      : await Api.register({ phone, real_name: realName, nickname, preferred_language: language });
+    setSent(res);
+    setWait(res.resend_after);
+  });
+
   const requestOtp = (e: FormEvent) => {
     e.preventDefault();
-    run(async () => {
-      const res = mode === "login"
-        ? await Api.login(phone)
-        : await Api.register({ phone, real_name: realName, nickname, preferred_language: language });
-      setDemoCode(res.demo_code);
-      setOtpSent(true);
-    });
+    sendCode();
   };
 
   const verify = (e: FormEvent) => {
@@ -100,18 +113,27 @@ export default function Login() {
             </>
           )}
           <button className="btn primary" disabled={busy || phone.length !== 10}>{t("sendOtp")}</button>
-          {mode === "login" && (
-            <p className="muted small">Demo accounts: 9000000001 – 9000000004 (OTP 123456)</p>
+          {mode === "login" && demo.numbers.length > 0 && (
+            <p className="muted small">Demo accounts: {demo.numbers[0]} – {demo.numbers[demo.numbers.length - 1]} (code {demo.code})</p>
           )}
         </form>
       ) : (
         <form onSubmit={verify} className="stack">
+          <p className="muted small">
+            {sent!.provider === "sns"
+              ? <>We sent a 6-digit code by SMS to <strong>{sent!.masked_phone}</strong>. It expires in {Math.round(sent!.expires_in / 60)} minutes.</>
+              : <>Code for <strong>{sent!.masked_phone}</strong> ready. No SMS is sent for this number.</>}
+          </p>
           <label>
-            {t("otp")} (+91 {phone})
-            <input inputMode="numeric" autoComplete="one-time-code" required value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+            {t("otp")}
+            <input inputMode="numeric" autoComplete="one-time-code" required maxLength={6} pattern="\d{6}" value={code}
+                   onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} autoFocus />
           </label>
-          {demoCode && <p className="hint">Demo mode — your OTP is <strong className="mono">{demoCode}</strong></p>}
-          <button className="btn primary" disabled={busy || code.length < 4}>{t("verify")}</button>
+          {sent!.demo_code && <p className="hint">Demo account. Your code is <strong className="mono">{sent!.demo_code}</strong></p>}
+          <button className="btn primary" disabled={busy || code.length !== 6}>{t("verify")}</button>
+          <button type="button" className="btn ghost small" disabled={busy || wait > 0} onClick={sendCode}>
+            {wait > 0 ? `Resend code in ${wait}s` : "Resend code"}
+          </button>
           <button type="button" className="btn ghost" onClick={() => setOtpSent(false)}><Icon name="back" size={18} /> {t("changeNumber")}</button>
         </form>
       )}

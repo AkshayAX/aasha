@@ -2,6 +2,8 @@ import { ChangeEvent, useCallback, useEffect, useState } from "react";
 import { Navigate } from "react-router-dom";
 import { Api, DirectoryImport, FileSpec, UploadResult } from "../api/client";
 import { ErrorNote, Spinner } from "../components/common";
+import DigestAdmin from "../components/DigestAdmin";
+import FundsAdmin from "../components/FundsAdmin";
 import { Icon } from "../components/icons";
 import { useApp } from "../state/AppContext";
 
@@ -29,29 +31,46 @@ export default function Admin() {
 
   return (
     <section className="admin">
-      <div className="page-head"><h2>Admin · Officer directory</h2></div>
+      <div className="page-head"><h2>Admin · Officers & digests</h2></div>
       <p className="muted small">
-        Offices and posts are generated from the ward map. Contacts and routing are maintained here: download the
+        Offices and posts for every state, district, city and town are generated from the ward maps. Contacts and routing are maintained here: download the
         current data, edit it in a spreadsheet, save as <strong>CSV UTF-8</strong>, upload, check the preview, apply.
         Mail is only ever sent to <strong>verified</strong> contacts. Every upload is recorded with the file itself.
       </p>
       <ErrorNote error={error} />
 
       {coverage && (
-        <table className="board">
-          <thead><tr><th>Agency</th><th>Ward offices</th><th>Posts</th><th>Verified</th><th>Placeholder</th></tr></thead>
-          <tbody>
-            {coverage.agencies.map((a) => (
-              <tr key={a.code}>
-                <td>{a.name}</td><td className="num">{a.ward_offices}</td><td className="num">{a.posts}</td>
-                <td className="num">{a.verified}</td><td className="num">{a.demo}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <details className="coverage">
+          <summary>
+            Coverage: {coverage.regions.length} states and union territories ·{" "}
+            {coverage.regions.reduce((n, r) => n + r.bodies, 0).toLocaleString()} cities and towns ·{" "}
+            {coverage.regions.reduce((n, r) => n + r.posts, 0).toLocaleString()} posts ·{" "}
+            {coverage.regions.reduce((n, r) => n + r.verified, 0).toLocaleString()} verified
+          </summary>
+          <table className="board">
+            <thead><tr><th>State</th><th>Cities / towns</th><th>Ward offices</th><th>Districts</th><th>Posts</th>
+              <th>Verified</th><th>Placeholder</th></tr></thead>
+            <tbody>
+              {coverage.regions.map((r) => (
+                <tr key={r.code ?? "none"}>
+                  <td>{r.name}</td><td className="num">{r.bodies}</td><td className="num">{r.ward_offices}</td>
+                  <td className="num">{r.districts}</td><td className="num">{r.posts.toLocaleString()}</td>
+                  <td className="num">{r.verified}</td><td className="num">{r.demo.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
       )}
 
-      {files.map((spec) => <FileCard key={spec.kind} spec={spec} onApplied={refresh} />)}
+      <DigestAdmin />
+
+      <FundsAdmin />
+
+      {files.map((spec) => (
+        <FileCard key={spec.kind} spec={spec} onApplied={refresh}
+          states={(coverage?.regions ?? []).filter((r) => r.code).map((r) => ({ code: r.code!, name: r.name }))} />
+      ))}
 
       <h3 className="eyebrow">Upload history</h3>
       <table className="board">
@@ -84,7 +103,10 @@ function summaryText(r: Record<string, unknown>): string {
     .map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(" · ");
 }
 
-function FileCard({ spec, onApplied }: { spec: FileSpec; onApplied: () => void }) {
+function FileCard({ spec, onApplied, states }: {
+  spec: FileSpec; onApplied: () => void; states: { code: string; name: string }[];
+}) {
+  const [state, setState] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [mode, setMode] = useState<"update" | "replace">("update");
   const [result, setResult] = useState<UploadResult | null>(null);
@@ -118,8 +140,18 @@ function FileCard({ spec, onApplied }: { spec: FileSpec; onApplied: () => void }
       <p className="muted small">{spec.description}</p>
 
       <div className="row-actions">
-        <button className="btn ghost small" onClick={() => Api.admin.download(
-          `/api/issues/admin/directory/files/${spec.kind}/export.csv`, `${spec.kind}-${stamp}.csv`)}>
+        {spec.kind === "contacts" && (
+          <select value={state} onChange={(e) => setState(e.target.value)} aria-label="State to export">
+            <option value="">Choose a state…</option>
+            {[...states].sort((a, b) => a.name.localeCompare(b.name)).map((s) => (
+              <option key={s.code} value={s.code}>{s.name}</option>
+            ))}
+          </select>
+        )}
+        <button className="btn ghost small" disabled={spec.kind === "contacts" && !state}
+          onClick={() => Api.admin.download(
+            `/api/issues/admin/directory/files/${spec.kind}/export.csv${state ? `?state=${state}` : ""}`,
+            `${spec.kind}${state ? `-state${state}` : ""}-${stamp}.csv`)}>
           <Icon name="download" size={16} /> Current data (.csv)
         </button>
         <button className="btn ghost small" onClick={() => Api.admin.download(
@@ -150,7 +182,7 @@ function FileCard({ spec, onApplied }: { spec: FileSpec; onApplied: () => void }
         {spec.kind === "contacts" && (
           <select value={mode} onChange={(e) => { setMode(e.target.value as "update" | "replace"); setResult(null); }}>
             <option value="update">Update only the posts in the file</option>
-            <option value="replace">Replace: clear posts missing from the file</option>
+            <option value="replace">Replace: clear posts missing from the file (in the file's states)</option>
           </select>
         )}
         <button className="btn small" disabled={!file || busy} onClick={() => run(true)}>Check file</button>

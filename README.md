@@ -208,10 +208,13 @@ How they are handled (`services/issue_service/app/boundaries.py`):
 * **Quality rules.** SBM rows without a ward number are skipped (they are locality fragments, e.g. 480 extra
   "wards" for Mangalore), and BBMP's old 198-ward map in SBM is superseded by GBA 2025. City layers have
   priority over the all-India layer where both cover a point.
-* **Bootstrap** loads Bengaluru automatically (`BOUNDARIES_AUTOLOAD`); offline, the app still starts.
+* **Bootstrap** loads urban wards for all of India plus Bengaluru's newer GBA 2025 map (`BOUNDARIES_AUTOLOAD`,
+  `BOUNDARIES_STATES=all`). The first start takes a few minutes; offline, the app still starts.
+* **State-aware versions.** A load records which states it covered, so loading more states later is a new version
+  rather than "already loaded".
 ```bash
-make boundaries                                   # all datasets, LGD state codes in BOUNDARIES_STATES (29 = Karnataka)
-make boundaries DATASETS=sbm_wards STATES=all     # every state (~70k wards)
+make boundaries                                   # all datasets for BOUNDARIES_STATES (default: all of India)
+make boundaries DATASETS=sbm_wards STATES=27,33   # only some states (LGD codes: 27 Maharashtra, 33 Tamil Nadu)
 make boundaries-status                            # loaded versions
 ```
 API: `GET /api/issues/wards?min_lat&min_lng&max_lat&max_lng&zoom` (GeoJSON simplified to the zoom level, with
@@ -219,29 +222,134 @@ open-complaint counts), `GET /api/issues/wards/at?lat&lng`, `GET /api/issues/war
 `GET /api/issues/boundaries` (sources for attribution); `GET /api/issues?ward_id=`.
 Boundaries are for routing complaints, not legal authority.
 
-## Responsible-office directory
+## Responsible-office directory (all of India)
 Production practice, applied even while few contacts are known (details: `services/issue_service/reference/directory/README.md`):
-* **Structure is generated, not typed.** Offices (5 corporations → 10 zones → 369 ward offices) and the wards
-  each covers are built from the GBA ward layer; each office gets the standard posts from
-  `position_templates.csv` (ward Assistant Engineer, zone Executive Engineers, Joint Commissioner,
-  Commissioner...). Jurisdiction is keyed by the ward's stable id, so boundary reloads keep the routing.
+* **National structure, generated, not typed.** From the loaded ward maps and the state/district list:
+  * an office for every **state and union territory**, the top of escalation (Urban Development / Municipal Administration);
+  * an office for every **district**, which handles rural complaints that fall outside any city or town ward;
+  * an office for every **city and town** (3,300+ urban local bodies). **Corporations** also get a ward office
+    per ward (and zones where the map has them). **Municipalities and town panchayats** get one office
+    covering all their wards.
+
+  Each office gets the standard posts for its kind from `position_templates.csv`. Today that is about 14,700
+  offices and 60,000 posts. Jurisdiction is keyed by the ward's stable id, so boundary reloads keep the routing.
+* **Body type is inferred, then corrected.** Source names are inconsistent ("(M Corp.)", "(Imc)", "(Cmc)", "(Tp)"),
+  so corporation vs municipality is inferred from the name and size. `body_overrides.csv` fixes any mistakes.
+* **Routing is layered:** national defaults (`*`), overridden per state (`IN-27`), city authority (`GBA`) or
+  body. Example: water goes to the city's own water engineers everywhere, but to BWSSB in Bengaluru.
+* **Escalation chain:** ward → zone → city or town (or a separate agency, or the district for rural areas)
+  → state. Department posts come before general posts at each level.
+* **City-specific detail is an override, not the base.** Bengaluru's five GBA corporations and BWSSB are
+  explicit agencies in `agencies.csv`. Any city can get the same treatment.
 * **Mail goes to the post, not the person.** A transfer changes one contact row; routing doesn't change.
-* **Admins maintain contacts and routing by file upload** (Profile → Admin, `role=admin`): the page shows
-  each file's columns, required fields, allowed values and an example, offers an empty template and the
-  current data as CSV; an upload is validated and previewed (dry run) before it is applied.
-* **Contacts are data with provenance.** Rows carry `source_url`, `verified_at`, `verified_by` and a status;
-  one bad row (a verified contact without source or date, an unknown post, a fake address) rejects the whole
+* **Admins maintain contacts and routing by file upload** (Profile → Admin, `role=admin`):
+  * the page shows each file's columns, required fields, allowed values and an example;
+  * contacts are exported one state at a time;
+  * an upload is validated and previewed (dry run) before it is applied;
+  * "replace" only clears contacts within the states the file covers.
+* **Uploads change only what they name.** Only the posts in the file change; a column left out keeps its stored
+  value, a blank cell in an included column clears it.
+* **Contacts are data with provenance.** Rows carry `source_url`, `verified_at`, `verified_by` and a status.
+  One bad row (a verified contact without source or date, an unknown post, a fake address) rejects the whole
   file, with errors by spreadsheet line.
 * **Only verified contacts receive mail.** Others show as "contact not verified" and their complaints are held
   for review. In demo mode every unfilled post gets a stable fictional name and `DIRECTORY_DEMO_EMAIL`.
-* **Audited and transparent.** Every sync and upload is recorded (who, when, what changed, the file itself);
-  `/api/issues/directory/coverage` publishes how many posts per corporation have verified contacts.
+* **Audited and transparent.** Every sync and upload is recorded (who, when, what changed, the file itself).
+  `/api/issues/directory/coverage` publishes coverage per state.
 
-Status today: the structure is real (GBA 2025), the post titles follow BBMP practice and need confirming with
-each corporation, and **no contact is verified yet**. The public lists we found predate the 2025
-restructuring, conflict with each other, and mostly hold officers' personal phone numbers and
-gmail addresses. Pilot contacts should come from the corporations or zone offices (or an RTI request),
-be uploaded on the Admin page with their source.
+Status today: the structure is real for every state, but post titles are generic and need confirming per state,
+and **no contact is verified yet**. Known gaps:
+* The national ward map doesn't cover some states (e.g. Manipur, Mizoram, Tripura; West Bengal only partly).
+  Complaints there go to the district office.
+* Rural complaints reach a district only when they are near a known locality. A district boundary layer is the
+  next step, so that every point in India resolves to a district.
+
+## Digests (mail to the responsible posts)
+* **Automatic sending is off by default** (`DIGEST_AUTO_SEND=false`): digests go out only when an admin sends
+  them from Admin → Digests. With it on, the schedule below runs.
+* **Daily, 08:00 IST:** each post that is the first deliverable recipient for open complaints gets one mail: totals
+  (open, new today, over 30 days, citizens affected), then each complaint: new first, then longest pending.
+  Each entry shows its photo, ward, address, days open, number of citizens, and links to its public page
+  and the map.
+* **Monthly, on the 1st:** zone Joint Commissioners and corporation Commissioners get last month's record:
+  opened, resolved, still pending, median days to fix, a per-ward table and the 10 oldest pending.
+* **Format:** HTML with a plain-text alternative, plus the full list as a CSV attachment for spreadsheets.
+  **Photos are links, not attachments:** hosted photos (S3/CDN) are `<img src>` URLs; while
+  `PUBLIC_BASE_URL` is localhost they are embedded inline, because a mail client can't reach your machine.
+  Citizens' names and phone numbers are never included.
+* **Reliable delivery:** digests are rendered once into a transactional outbox (`outbound_mails`), and the
+  `issue-worker` sends them with retries and backoff. Each period is claimed once (`digest_runs`), so
+  restarts and extra workers never double-send. Permanent rejections are not retried; admins can retry them.
+* **Transports:** `MAIL_TRANSPORT=outbox` (default; `.eml` files in the `mail-outbox` volume, nothing
+  sent), `smtp` or `ses`.
+* **Admin → Digests:** shows who gets what, the exact mail, a "queue now" button and delivery status.
+  CLI: `python -m app.cli digest preview|run daily|monthly`.
+
+## Login codes (SMS)
+* **Delivery:** `OTP_PROVIDER=sns` sends the code by SMS through Amazon SNS on the transactional route.
+  `mock` and `log` are for development and refuse to start in production.
+* **Safeguards:**
+  * codes are random, stored only as a keyed hash, valid 10 minutes, and burnt after 3 wrong tries;
+  * 30 s resend cooldown; at most 5 codes per number an hour and 10 a day, and 20 per network (IP) an hour;
+  * requests for the same number are serialised, so concurrent calls can't slip past the limits;
+  * every send is logged (`otp_sends`) with phones and IPs stored only as keyed hashes;
+  * a failed SMS stores no code and tells the user to retry; SNS isn't retried automatically, since a
+    retried publish can send the SMS twice.
+* **Test numbers** (`OTP_TEST_NUMBERS`) always use a fixed code and get no SMS: demo accounts and store
+  reviewers. In development, the demo accounts are test numbers automatically.
+* **India (TRAI DLT):** before real users, register the entity, the `AASHA` header and the message template
+  with a DLT operator, then set `SMS_ENTITY_ID` and `SMS_TEMPLATE_ID`. The registered template is:
+  `{#var#} is your Aasha verification code. It expires in {#var#} minutes. Do not share it with anyone. -Aasha`
+* **SNS sandbox:** a new AWS account only delivers to numbers verified in the SNS console, with a small
+  monthly spend limit. Request production access before launch.
+
+## Points, levels and badges (verified outcomes only)
+* **Earned for what other citizens verify, never for a bare action:**
+
+  | Points | For |
+  |---|---|
+  | 10 | your report was confirmed by another citizen |
+  | 3 | you independently confirmed a complaint |
+  | +5 | photo evidence on a confirmed report |
+  | 15 | a complaint you reported was fixed (its reporters voted it resolved) |
+  | 3 | your vote matched what citizens confirmed |
+  | 5 | you caught a complaint wrongly marked fixed |
+
+  Filing a report alone earns nothing, so spam pays nothing. Withdrawing a report reverses what it earned.
+  There's a daily cap of 100 points.
+* **Event-driven and exactly-once:**
+  * issue-service writes domain events (`report.created`, `report.withdrawn`, `issue.resolved`,
+    `issue.reopened`) to a transactional outbox, in the same transaction as the change;
+  * `issue-worker` relays them in order, retrying until delivered;
+  * user-service applies each event once (inbox table) into an append-only points ledger, unique per
+    (user, rule, ref), so an award can't be granted twice;
+  * a user's total is always the ledger sum;
+  * history from before the outbox is backfilled idempotently (`python -m app.cli events backfill`).
+  The HTTP relay can be swapped for a broker (Redis Streams, Kafka) without changing producers or the consumer.
+* **Levels:** Newcomer → Contributor (25) → Active citizen (100) → Neighbourhood champion (300) → Civic leader
+  (750) → City champion (2000).
+* **Badges:** bronze, silver and gold tiers, counted from the ledger, permanent once earned:
+  Eyes on the street, Got it fixed, Second voice, Photo proof, Honest verifier, Watchdog, Across the city.
+* **Leaderboards:** this week, this month (IST) or all time, across India or for one state:
+  `GET /api/users/leaderboard?period=week|month|all&state=29`. Your own page: `GET /api/users/me/rewards`.
+
+## Donations and the public ledger (funds-service)
+* **Pages:** `/support` (donate) and `/transparency` (every rupee in and out, monthly totals, invoices, CSV).
+* **Payments:** the provider's own checkout (UPI, card, netbanking) collects payment details; Aasha never sees
+  them. A donation counts only when confirmed server-side, by the signed checkout callback and the signed
+  webhook. Both paths are idempotent: an authorised payment is captured, and an amount mismatch fails.
+  `FUNDS_PROVIDER=demo` (development only) simulates payments; `razorpay` is the production adapter.
+* **Payment modes:** demo, test (`rzp_test_` keys) and live (`rzp_live_` keys). The mode comes from the key,
+  every entry records its mode, and the ledger shows only the current mode's money. Test or demo figures can
+  never appear in the live ledger. Pages show a "no money moves" banner unless the mode is live. In test mode
+  the webhook is optional, and payments are confirmed by asking Razorpay directly. Live mode requires
+  `RAZORPAY_WEBHOOK_SECRET`. To test, pay with UPI `success@razorpay` / `failure@razorpay` or a Razorpay test card.
+* **Indian sources only (FCRA):** donors declare it, and any payment the provider marks international is refunded.
+* **Append-only:** donations only change status; an expense can only be voided with a public reason.
+  Amounts are stored in paise. Donor emails are never published; names only when the donor opts in.
+* **Admin → Funds:** record an expense with its invoice link, void with a reason, see donor details.
+* **Before taking real money:** a registered entity to receive it (Section 8 company or trust), with a
+  bank account and PAN. Optionally 12A/80G, so donations are tax-deductible (`ORG_*` settings), then Razorpay KYC.
 
 ## Scaling path (beyond the prototype)
 Streaming replies (start speaking the first sentence while the

@@ -9,6 +9,10 @@
     python -m app.cli boundaries status            # loaded dataset versions
     python -m app.cli directory sync               # offices from the ward layer + reference/directory/*.csv
     python -m app.cli directory import contacts FILE [--replace] [--apply]   # same checks as the admin upload
+    python -m app.cli digest preview|run daily|monthly [--period YYYY-MM-DD] [--again]
+    python -m app.cli mail send       # send queued mail once
+    python -m app.cli worker          # long-running: relay domain events, digests on schedule, send mail
+    python -m app.cli events backfill # emit events for history from before the outbox (idempotent)
 """
 import argparse
 import asyncio
@@ -21,7 +25,7 @@ from alembic import command
 
 from aasha_common.migrations import alembic_config, upgrade
 
-from . import boundaries, directory
+from . import boundaries, digest, directory, mailer
 from .main import db, geocoder, settings
 from .seed import seed_demo_issues, seed_reference
 
@@ -69,7 +73,7 @@ async def boundaries_status() -> None:
 
 
 async def autoload() -> None:
-    """Best effort: a fresh clone gets Bengaluru's wards; offline it still starts (wards stay 'unverified')."""
+    """Best effort: a fresh clone gets urban wards for all of India; offline it still starts."""
     keys = [k.strip() for k in settings.boundaries_autoload.split(",") if k.strip()]
     for key in keys:
         try:
@@ -105,6 +109,45 @@ async def directory_import(kind: str, path: Path, replace: bool, apply: bool) ->
         raise SystemExit(1)
 
 
+def _period(kind: str, value: str | None):
+    from datetime import date, datetime
+
+    today = datetime.now(settings.digest_config().tz).date()
+    if kind == "daily":
+        return date.fromisoformat(value) if value else today
+    return (date.fromisoformat(value + "-01" if value and len(value) == 7 else value) if value
+            else digest.previous_month(today)).replace(day=1)
+
+
+async def digest_cmd(action: str, kind: str, period: str | None, again: bool) -> None:
+    async with db.session_factory() as session:
+        day = _period(kind, period)
+        if action == "preview":
+            result = await digest.preview(session, kind, day, settings.digest_config())
+        else:
+            result = await digest.enqueue(session, kind, day, settings.digest_config(), actor="cli", again=again)
+    print(json.dumps(result, default=str, ensure_ascii=False, indent=2))
+
+
+async def mail_send() -> None:
+    cfg = settings.mail_config()
+    print(json.dumps(await mailer.send_due(db.session_factory, mailer.build_transport(cfg), cfg)))
+
+
+async def worker() -> None:
+    from . import worker as background
+
+    await background.run(db.session_factory, events_url=f"{settings.user_service_url}/internal/events",
+                         dcfg=settings.digest_config(), mcfg=settings.mail_config(), schedule=settings.schedule())
+
+
+async def events_backfill() -> None:
+    from . import events
+
+    async with db.session_factory() as session:
+        log.warning("events backfilled: %s", await events.backfill(session))
+
+
 async def _run(*steps) -> None:
     try:
         for step in steps:
@@ -130,6 +173,16 @@ def main(argv: list[str]) -> None:
     d.add_argument("file", nargs="?")
     d.add_argument("--replace", action="store_true", help="clear contacts of posts missing from the file")
     d.add_argument("--apply", action="store_true", help="save (default: dry run)")
+    g = sub.add_parser("digest")
+    g.add_argument("action", choices=["preview", "run"])
+    g.add_argument("kind", choices=list(digest.KINDS))
+    g.add_argument("--period", help="daily: YYYY-MM-DD (default today); monthly: YYYY-MM (default last month)")
+    g.add_argument("--again", action="store_true", help="build again even if this period was already sent")
+    m = sub.add_parser("mail")
+    m.add_argument("action", choices=["send"])
+    sub.add_parser("worker")
+    ev = sub.add_parser("events")
+    ev.add_argument("action", choices=["backfill"])
     args = parser.parse_args(argv[1:] or ["bootstrap"])
 
     if args.cmd == "revision":
@@ -140,13 +193,21 @@ def main(argv: list[str]) -> None:
         asyncio.run(_run(seed()))
     elif args.cmd == "bootstrap":
         migrate()
-        asyncio.run(_run(seed(), autoload(), directory_sync(strict=False)))
+        asyncio.run(_run(seed(), autoload(), directory_sync(strict=False), events_backfill()))
     elif args.cmd == "directory" and args.action == "import":
         if not (args.kind and args.file):
             parser.error("directory import needs KIND and FILE")
         asyncio.run(_run(directory_import(args.kind, Path(args.file), args.replace, args.apply)))
     elif args.cmd == "directory":
         asyncio.run(_run(directory_sync()))
+    elif args.cmd == "digest":
+        asyncio.run(_run(digest_cmd(args.action, args.kind, args.period, args.again)))
+    elif args.cmd == "mail":
+        asyncio.run(_run(mail_send()))
+    elif args.cmd == "events":
+        asyncio.run(_run(events_backfill()))
+    elif args.cmd == "worker":
+        asyncio.run(_run(worker()))
     elif args.cmd == "boundaries":
         keys = args.keys or list(boundaries.DATASETS)
         for k in keys:

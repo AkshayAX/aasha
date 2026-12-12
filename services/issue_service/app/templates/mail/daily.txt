@@ -1,0 +1,22 @@
+Aasha · Daily complaint digest · {{ period_label }}
+{% if demo %}
+DEMO MAIL: the recipient is a placeholder, not a real officer.
+{% endif %}
+
+To: {{ post }}{% if holder %}, {{ holder }}{% endif %}, {{ office }}
+
+Open: {{ total }} · New today: {{ new }} · Over 30 days: {{ over_30 }} · Citizens: {{ citizens }}
+
+{% for r in rows %}
+{{ loop.index }}. {% if r.new %}[NEW] {% endif %}{{ r.title }} ({{ r.code }})
+   {{ r.category }} · {{ r.ward }} · {{ r.address }}
+   {{ r.days_open }} days open · {{ r.citizens }} citizen(s) · reported {{ r.reported }}
+   {{ r.link }}
+{% endfor %}
+{% if total > rows|length %}
+Showing {{ rows|length }} of {{ total }}; all are in the attached CSV.
+{% endif %}
+
+You receive this because citizens' complaints on Aasha are routed to your post by ward and department.
+Public records: {{ dashboard }}. Citizens' names and phone numbers are not shared.
+If this post is not yours, reply to this mail so the directory can be corrected.
