@@ -4,8 +4,11 @@ deletion window...)."""
 from __future__ import annotations
 
 import time
+from typing import ClassVar
 
 import httpx
+
+from aasha_common.app_factory import request_id_var
 
 _pool: httpx.AsyncClient | None = None
 
@@ -31,7 +34,7 @@ class ServiceError(RuntimeError):
 
 
 class IssueClient:
-    _cache: dict[str, tuple[float, object]] = {}
+    _cache: ClassVar[dict[str, tuple[float, object]]] = {}  # reference data, shared by all requests
     _TTL = 300.0
 
     def __init__(self, base_url: str, token: str | None) -> None:
@@ -44,7 +47,8 @@ class IssueClient:
 
     async def _req(self, method: str, path: str, **kw) -> dict | list:
         try:
-            r = await http_pool().request(method, self.base_url + path, headers=self.headers, **kw)
+            headers = {**self.headers, "x-request-id": request_id_var.get()}
+            r = await http_pool().request(method, self.base_url + path, headers=headers, **kw)
         except httpx.HTTPError as exc:
             raise ServiceError(503, f"issue-service unreachable: {exc}") from exc
         if r.status_code >= 400:

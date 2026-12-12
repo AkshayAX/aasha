@@ -5,10 +5,24 @@ Many reports at the same place/category/time-window collapse into one issue.
 Votes and events are append-only so history (close by mistake, reopen, recurrence) is never lost.
 """
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
+from geoalchemy2 import Geometry
 from sqlalchemy import (
-    JSON, DateTime, Float, ForeignKey, Identity, Index, Integer, String, Text, func, text,
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Identity,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -51,21 +65,150 @@ class Area(Base):
     source: Mapped[str] = mapped_column(String(16), default="seed")
 
 
-class Officer(Base):
-    """Responsible officer directory (demo data modelled on lgdirectory.gov.in)."""
+class BoundaryDataset(Base):
+    """One imported version of a boundary file (see app/boundaries.py). Old versions are kept, not overwritten."""
 
-    __tablename__ = "officers"
+    __tablename__ = "boundary_datasets"
+    __table_args__ = (UniqueConstraint("key", "sha256", name="uq_boundary_datasets_key_sha256"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    area_id: Mapped[int | None] = mapped_column(ForeignKey("areas.id"), index=True)
-    state: Mapped[str] = mapped_column(String(80))
+    key: Mapped[str] = mapped_column(String(64), index=True)       # registry key, e.g. gba_wards_2025
+    title: Mapped[str] = mapped_column(String(160))
+    version: Mapped[str] = mapped_column(String(32))               # source snapshot date
+    source_url: Mapped[str] = mapped_column(String(512))
+    licence: Mapped[str] = mapped_column(String(64))
+    attribution: Mapped[str] = mapped_column(String(255))
+    sha256: Mapped[str] = mapped_column(String(64))
+    feature_count: Mapped[int] = mapped_column(Integer, default=0)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # replaced by a newer version
+
+
+class Ward(Base):
+    """An urban ward polygon. Point-in-polygon on `geom` (GiST) decides which ward a complaint belongs to."""
+
+    __tablename__ = "wards"
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "external_id", name="uq_wards_dataset_external"),
+        Index("ix_wards_geom", "geom", postgresql_using="gist"),
+        Index("ix_wards_current_state", "current", "state_code"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    dataset_id: Mapped[int] = mapped_column(ForeignKey("boundary_datasets.id", ondelete="CASCADE"), index=True)
+    external_id: Mapped[str] = mapped_column(String(64))           # stable key inside the dataset
+    number: Mapped[str] = mapped_column(String(16))                # ward number as the city uses it
+    name: Mapped[str] = mapped_column(String(160))
+    names: Mapped[dict | None] = mapped_column(JSON)               # {"kn": ...}
+    body: Mapped[str] = mapped_column(String(160))                 # urban local body / city corporation
+    body_code: Mapped[str | None] = mapped_column(String(32))      # LGD ULB code where the source has it
+    zone: Mapped[str | None] = mapped_column(String(80))
     district: Mapped[str] = mapped_column(String(80))
-    level: Mapped[str] = mapped_column(String(16))  # local (daily digest) | higher (monthly digest)
-    department: Mapped[str] = mapped_column(String(64))
-    designation: Mapped[str] = mapped_column(String(120))
-    name: Mapped[str] = mapped_column(String(120))
-    email: Mapped[str] = mapped_column(String(160))
+    district_code: Mapped[str | None] = mapped_column(String(16))  # LGD district code
+    state: Mapped[str] = mapped_column(String(80))
+    state_code: Mapped[str | None] = mapped_column(String(8))      # LGD state code
+    lgd_code: Mapped[str | None] = mapped_column(String(16))       # LGD ward code, when known
+    priority: Mapped[int] = mapped_column(Integer, default=0)      # city layers beat the all-India layer
+    current: Mapped[bool] = mapped_column(Boolean, default=True)
+    geom = mapped_column(Geometry("MULTIPOLYGON", srid=4326, spatial_index=False), nullable=False, deferred=True)
+
+
+class Agency(Base):
+    """An authority, city corporation or utility (reference/directory/agencies.csv)."""
+
+    __tablename__ = "agencies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(32), unique=True)        # GBA, GBA-5, BWSSB
+    name: Mapped[str] = mapped_column(String(160))
+    kind: Mapped[str] = mapped_column(String(24))                      # authority | city_corporation | utility
+    parent_code: Mapped[str | None] = mapped_column(String(32))
+    website: Mapped[str | None] = mapped_column(String(255))
+    helpline: Mapped[str | None] = mapped_column(String(32))
+    source_url: Mapped[str | None] = mapped_column(String(512))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class Office(Base):
+    """corporation -> zone -> ward office (generated from the ward layer) or an agency-level office."""
+
+    __tablename__ = "offices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(80), unique=True)        # GBA-5, GBA-5/Z/kengeri, GBA-5/W/21
+    agency_id: Mapped[int] = mapped_column(ForeignKey("agencies.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(16))                      # corporation | zone | ward | agency
+    name: Mapped[str] = mapped_column(String(160))
+    names: Mapped[dict | None] = mapped_column(JSON)
+    parent_id: Mapped[int | None] = mapped_column(ForeignKey("offices.id"))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
+class OfficeWard(Base):
+    """Jurisdiction. Keyed by the ward's stable key (`dataset:external_id`), not its row id, so a reloaded
+    boundary version keeps the same offices."""
+
+    __tablename__ = "office_wards"
+
+    office_id: Mapped[int] = mapped_column(ForeignKey("offices.id", ondelete="CASCADE"), primary_key=True)
+    ward_key: Mapped[str] = mapped_column(String(100), primary_key=True, index=True)
+
+
+class Position(Base):
+    """A post (e.g. the ward's Assistant Engineer) and its current contact. Mail goes to the post, so a
+    transfer changes one contact row, not the routing. Only `verified` contacts are ever mailed."""
+
+    __tablename__ = "positions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = mapped_column(String(120), unique=True)       # GBA-5/W/21/ae_works
+    office_id: Mapped[int] = mapped_column(ForeignKey("offices.id", ondelete="CASCADE"), index=True)
+    role: Mapped[str] = mapped_column(String(40))
+    department: Mapped[str] = mapped_column(String(24), index=True)   # roads | swm | swd | electrical | ...
+    title: Mapped[str] = mapped_column(String(120))
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    holder_name: Mapped[str | None] = mapped_column(String(120))
+    email: Mapped[str | None] = mapped_column(String(160))
     phone: Mapped[str | None] = mapped_column(String(20))
+    contact_status: Mapped[str] = mapped_column(String(12), default="unverified")  # verified | unverified | demo
+    source_url: Mapped[str | None] = mapped_column(String(512))
+    verified_at: Mapped[date | None] = mapped_column(Date)
+    verified_by: Mapped[str | None] = mapped_column(String(80))
+    notes: Mapped[str | None] = mapped_column(String(255))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+
+    office: Mapped[Office] = relationship(lazy="joined")
+
+
+class RoutingRule(Base):
+    """Complaint category -> department (and agency, when not the ward's corporation), per region."""
+
+    __tablename__ = "routing_rules"
+    __table_args__ = (UniqueConstraint("scope", "category_id", name="uq_routing_scope_category"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    scope: Mapped[str] = mapped_column(String(32))                     # agency code or its parent (GBA)
+    category_id: Mapped[str] = mapped_column(ForeignKey("categories.id"))
+    department: Mapped[str] = mapped_column(String(24))
+    agency_code: Mapped[str | None] = mapped_column(String(32))
+    note: Mapped[str | None] = mapped_column(String(255))
+
+
+class DirectoryImport(Base):
+    """Audit trail: every structure sync and every admin upload (who, which file, what changed)."""
+
+    __tablename__ = "directory_imports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    kind: Mapped[str] = mapped_column(String(16), default="sync")       # sync | contacts | routing
+    mode: Mapped[str | None] = mapped_column(String(16))                # structure | update | replace
+    actor: Mapped[str] = mapped_column(String(80), default="system")    # admin nickname for uploads
+    filename: Mapped[str | None] = mapped_column(String(200))
+    content: Mapped[str | None] = mapped_column(Text)                   # the uploaded file, for audit / rollback
+    files: Mapped[dict] = mapped_column(JSON)
+    report: Mapped[dict] = mapped_column(JSON)
 
 
 class Issue(Base):
@@ -86,6 +229,8 @@ class Issue(Base):
     lng: Mapped[float] = mapped_column(Float)
     address: Mapped[str | None] = mapped_column(String(255))
     area_id: Mapped[int | None] = mapped_column(ForeignKey("areas.id"), index=True)
+    # Ward at the time of reporting; kept when ward maps are redrawn (see boundaries.load).
+    ward_id: Mapped[int | None] = mapped_column(ForeignKey("wards.id"), index=True)
     photo_url: Mapped[str | None] = mapped_column(String(512))
     status: Mapped[str] = mapped_column(String(16), default="open")  # open | resolved | withdrawn
     reporters_count: Mapped[int] = mapped_column(Integer, default=1)
@@ -100,6 +245,7 @@ class Issue(Base):
 
     category: Mapped[Category] = relationship(lazy="joined")
     area: Mapped[Area | None] = relationship(lazy="joined")
+    ward: Mapped[Ward | None] = relationship(lazy="joined")
 
     @property
     def code(self) -> str:

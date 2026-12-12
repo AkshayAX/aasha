@@ -133,7 +133,8 @@ class AgentRunner:
             raise RuntimeError("model returned an empty reply")
         return {
             "reply": reply, "language": language, "intent": ",".join(tools_used) or "chat",
-            "engine": f"llm:{self.chat.provider}", "session": session_from_pending(result.get("pending"), conversation_id),
+            "engine": f"llm:{self.chat.provider}",
+            "session": session_from_pending(result.get("pending"), conversation_id),
             "ui": result.get("ui") or {},
         }
 

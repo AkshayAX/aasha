@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Api, IssueDetail as Detail } from "../api/client";
-import { ErrorNote, PhotoButton, Spinner, StatusBadge } from "../components/common";
+import { Api, IssueDetail as Detail, Responsible } from "../api/client";
+import { ErrorNote, PhotoButton, Spinner, StatusBadge, placeLabel } from "../components/common";
 import { CategoryIcon, Icon, IconName } from "../components/icons";
 import { IssuesMap } from "../components/maps";
 import { useApp } from "../state/AppContext";
@@ -22,10 +22,10 @@ const TIMELINE_PREVIEW = 6;
 
 export default function IssueDetail() {
   const { id = "" } = useParams();
-  const { t, lang, user, catName, refreshUser, categories, issueTitle } = useApp();
+  const { t, lang, user, catName, refreshUser, issueTitle } = useApp();
   const nav = useNavigate();
   const [issue, setIssue] = useState<Detail | null>(null);
-  const [officers, setOfficers] = useState<Awaited<ReturnType<typeof Api.officers>>>([]);
+  const [resp, setResp] = useState<Responsible | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [photo, setPhoto] = useState<string | null>(null);
@@ -35,7 +35,7 @@ export default function IssueDetail() {
     try {
       const d = await Api.issue(id);
       setIssue(d);
-      if (d.area) setOfficers(await Api.officers(d.area.id));
+      setResp(await Api.responsible(d.id).catch(() => null));
     } catch (e) {
       setError((e as Error).message);
     }
@@ -65,8 +65,6 @@ export default function IssueDetail() {
       lat: issue.lat, lng: issue.lng, photo_url: photo, language: lang, source: "form",
     }), lang === "kn" ? "ನಿಮ್ಮ ವರದಿಯನ್ನು ಸೇರಿಸಲಾಗಿದೆ" : "Your report was added to this issue");
 
-  const dept = categories.find((c) => c.id === issue.category_id)?.department;
-  const relevant = officers.filter((o) => o.level === "higher" || o.department === dept);
 
   return (
     <article className="detail">
@@ -85,7 +83,7 @@ export default function IssueDetail() {
           {issueTitle(issue) !== issue.title && <p className="muted small">{issue.title}</p>}
         </div>
       </div>
-      <p className="muted">{catName(issue.category_id)} · {issue.area ? `${issue.area.names?.[lang] || issue.area.name}, ${issue.area.city}, ${issue.area.state}` : issue.address}</p>
+      <p className="muted">{catName(issue.category_id)} · {placeLabel(issue, lang, t("ward"), true)}</p>
       {issue.photo_url && <img className="detail-photo" src={issue.photo_url} alt={issue.title} />}
       <p>{issue.description}</p>
       {issue.severity === "high" && <p className="sev-high small"><Icon name="alert" size={14} /> {t("highSeverity")}</p>}
@@ -154,19 +152,54 @@ export default function IssueDetail() {
         </button>
       )}
 
-      {relevant.length > 0 && (
+      {resp && <ResponsibleSection r={resp} />}
+    </article>
+  );
+}
+
+
+/** Who is responsible: the ward -> zone -> corporation posts for this category, and which one gets the mail.
+ * Contact details are never shown; posts without a verified contact are marked so. */
+function ResponsibleSection({ r }: { r: Responsible }) {
+  const { t, tx } = useApp();
+  const badge = (s: Responsible["chain"][number]["contact_status"]) =>
+    s === "verified" ? tx({ en: "verified", kn: "ಪರಿಶೀಲಿಸಲಾಗಿದೆ", hi: "सत्यापित" })
+      : s === "demo" ? tx({ en: "demo", kn: "ಡೆಮೊ", hi: "डेमो" })
+        : tx({ en: "contact not verified", kn: "ಸಂಪರ್ಕ ಪರಿಶೀಲಿಸಿಲ್ಲ", hi: "संपर्क सत्यापित नहीं" });
+  return (
+    <>
+      <h3 className="eyebrow">{t("responsible")}</h3>
+      {r.status === "no_ward" || r.status === "no_directory" ? (
+        <p className="muted small">{tx({
+          en: "We don't have the responsible office for this place yet.",
+          kn: "ಈ ಸ್ಥಳದ ಜವಾಬ್ದಾರಿ ಕಚೇರಿಯ ಮಾಹಿತಿ ಇನ್ನೂ ಇಲ್ಲ.",
+          hi: "इस जगह के ज़िम्मेदार कार्यालय की जानकारी अभी नहीं है।",
+        })}</p>
+      ) : (
         <>
-          <h3 className="eyebrow">{t("officers")}</h3>
-          <ul className="officers">
-            {relevant.map((o) => (
-              <li key={o.id}>
-                <strong>{o.designation}</strong>, {o.name}
-                <span className="muted small"> · {o.department} · {o.level === "local" ? "daily digest" : "monthly digest"}</span>
+          <p className="muted small">
+            {r.agency}{r.agency_helpline ? ` · ${tx({ en: "helpline", kn: "ಸಹಾಯವಾಣಿ", hi: "हेल्पलाइन" })} ${r.agency_helpline}` : ""}
+          </p>
+          <ol className="officers">
+            {r.chain.map((s, i) => (
+              <li key={i} className={s.recipient ? "recipient" : ""}>
+                <strong>{s.title}</strong>
+                {s.holder_name ? `, ${s.holder_name}` : ""}
+                <span className="muted small"> · {s.office}</span>
+                <span className={`contact-badge ${s.contact_status}`}>{badge(s.contact_status)}</span>
+                {s.recipient && <span className="contact-badge to">{tx({ en: "gets the digest", kn: "ವರದಿ ಇವರಿಗೆ", hi: "रिपोर्ट इन्हें" })}</span>}
               </li>
             ))}
-          </ul>
+          </ol>
+          {r.status === "needs_contact" && (
+            <p className="muted small">{tx({
+              en: "No verified contact yet for these posts, so this complaint is held for review instead of being mailed to a guessed address.",
+              kn: "ಈ ಹುದ್ದೆಗಳಿಗೆ ಪರಿಶೀಲಿತ ಸಂಪರ್ಕ ಇನ್ನೂ ಇಲ್ಲ; ಊಹಿಸಿದ ವಿಳಾಸಕ್ಕೆ ಕಳುಹಿಸುವ ಬದಲು ಈ ದೂರನ್ನು ಪರಿಶೀಲನೆಗೆ ಇಡಲಾಗಿದೆ.",
+              hi: "इन पदों का सत्यापित संपर्क अभी नहीं है, इसलिए शिकायत अनुमानित पते पर भेजने के बजाय समीक्षा के लिए रोकी गई है।",
+            })}</p>
+          )}
         </>
       )}
-    </article>
+    </>
   );
 }

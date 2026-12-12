@@ -18,6 +18,7 @@ class User(Base):
     nickname_key: Mapped[str] = mapped_column(String(32), unique=True, index=True)  # lower-cased
     reputation: Mapped[int] = mapped_column(Integer, default=0)
     preferred_language: Mapped[str] = mapped_column(String(8), default="en")
+    role: Mapped[str] = mapped_column(String(16), default="citizen", server_default="citizen")  # citizen | admin
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 

@@ -1,0 +1,9 @@
+scope,category_id,department,agency_code,note
+GBA,road_damage,roads,,
+GBA,garbage,swm,,
+GBA,streetlight,electrical,,
+GBA,drainage,swd,,"Storm-water drains are the corporation's; a sewage line is BWSSB's and is forwarded by the zone"
+GBA,water_supply,water,BWSSB,
+GBA,fallen_tree,forest,,
+GBA,stray_animals,animal_husbandry,,
+GBA,other,general,,

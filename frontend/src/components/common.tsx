@@ -71,6 +71,16 @@ export function ReporterCount({ n }: { n: number }) {
   return <span><strong>{n}</strong> {n === 1 ? t("reporter") : t("reporters")}</span>;
 }
 
+/** "Ward 11 Dodda Bidarakallu, Bengaluru West City Corporation" when the ward is known, else the locality. */
+export function placeLabel(issue: Pick<Issue, "ward" | "area" | "address">, lang: string, wardWord: string,
+                           detail = false): string {
+  const w = issue.ward;
+  if (w) return `${wardWord} ${w.number} ${w.names?.[lang] || w.name}${detail ? `, ${w.body}` : ""}`;
+  const a = issue.area;
+  if (a) return `${a.names?.[lang] || a.name}, ${a.city}${detail ? `, ${a.state}` : ""}`;
+  return issue.address || "—";
+}
+
 export function IssueCard({ issue, actions }: { issue: Issue; actions?: React.ReactNode }) {
   const { t, lang, catName, issueTitle } = useApp();
   const title = issueTitle(issue);
@@ -89,7 +99,7 @@ export function IssueCard({ issue, actions }: { issue: Issue; actions?: React.Re
           <h3>{title}</h3>
           {title !== issue.title && <p className="muted small en-title">{issue.title}</p>}
           <p className="muted small">
-            {catName(issue.category_id)} · {issue.area ? `${issue.area.names?.[lang] || issue.area.name}, ${issue.area.city}` : issue.address || "—"}
+            {catName(issue.category_id)} · {placeLabel(issue, lang, t("ward"))}
           </p>
           <p className="issue-facts">
             <ReporterCount n={issue.reporters_count} />

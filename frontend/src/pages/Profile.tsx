@@ -34,6 +34,7 @@ export default function Profile() {
             <p><strong className="figure">{user.reputation}</strong> {t("reputation")}</p>
             <p className="muted small">+10 new issue · +5 confirming one · +2 verifying its status</p>
           </div>
+          {user.role === "admin" && <Link className="btn small" to="/admin"><Icon name="lock" size={16} /> Admin</Link>}
           <button className="btn ghost small" onClick={() => setSession(null, null)}>{t("logout")}</button>
         </div>
       ) : (

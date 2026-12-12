@@ -33,7 +33,11 @@ stack.md
 info.md
 a.txt
 discussion.md
+todo.txt
 
 # ---------- pitch deck: ship the PDF, keep the build sources local ----------
 pitch/*
 !pitch/Aasha-pitch-deck.pdf
+
+# ---------- downloaded datasets (pinned in data/manifest.json, fetched by make data) ----------
+data/raw/

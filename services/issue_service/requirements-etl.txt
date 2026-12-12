@@ -1,0 +1,2 @@
+# Boundary ETL (python -m app.cli boundaries ...): reads GeoParquet. Only in the `tools` image, not the API.
+pyarrow>=18

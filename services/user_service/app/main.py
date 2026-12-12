@@ -2,7 +2,9 @@
 import hashlib
 import hmac
 import uuid
-from datetime import datetime, timedelta, timezone
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, status
@@ -12,13 +14,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from aasha_common.app_factory import create_app
 from aasha_common.auth import CurrentUser, create_access_token, require_user
 from aasha_common.config import BaseServiceSettings
-from aasha_common.db import Base, Database
-from aasha_common.demo import DEMO_USERS
+from aasha_common.db import Database
 
 from .models import OtpChallenge, ReputationEvent, User
 from .otp import get_otp_sender
 from .schemas import (
-    AuthOut, MeOut, MePatch, OtpSentOut, PhoneIn, PublicUserOut, RegisterIn, ReputationIn, VerifyIn,
+    AuthOut,
+    MeOut,
+    MePatch,
+    OtpSentOut,
+    PhoneIn,
+    PublicUserOut,
+    RegisterIn,
+    ReputationIn,
+    VerifyIn,
 )
 
 
@@ -44,29 +53,13 @@ def _hash(phone: str, code: str) -> str:
     return hmac.new(settings.jwt_secret.encode(), f"{phone}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
-async def _seed(session: AsyncSession) -> None:
-    for u in DEMO_USERS:
-        if await session.get(User, u["id"]) is None:
-            session.add(User(
-                id=u["id"], phone=u["phone"], real_name=u["real_name"], nickname=u["nickname"],
-                nickname_key=u["nickname"].lower(), preferred_language=u["language"], reputation=20,
-            ))
-    await session.commit()
-
-
-async def startup(app: FastAPI) -> None:
-    await db.wait_until_ready()
-    await db.create_tables(Base.metadata, lock_id=1001)
-    if settings.seed_demo_data:
-        async with db.session_factory() as s:
-            await _seed(s)
-
-
-async def shutdown(app: FastAPI) -> None:
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
     await db.dispose()
 
 
-app = create_app(settings, title="Aasha user-service", on_startup=startup, on_shutdown=shutdown)
+app = create_app(settings, title="Aasha user-service", lifespan=lifespan, ready_checks={"database": db.ping})
 router = APIRouter(prefix="/api/users")
 internal = APIRouter(prefix="/internal")  # not routed by the public gateway
 
@@ -78,7 +71,7 @@ async def _issue_challenge(session: AsyncSession, phone: str, purpose: str, payl
     challenge.purpose = purpose
     challenge.payload = payload
     challenge.attempts = 0
-    challenge.expires_at = datetime.now(timezone.utc) + timedelta(minutes=settings.otp_ttl_minutes)
+    challenge.expires_at = datetime.now(UTC) + timedelta(minutes=settings.otp_ttl_minutes)
     session.add(challenge)
     await session.commit()
     await otp_sender.send(phone, code)
@@ -106,7 +99,7 @@ async def login(body: PhoneIn, session: AsyncSession = Depends(db.session)) -> O
 @router.post("/auth/verify", response_model=AuthOut)
 async def verify(body: VerifyIn, session: AsyncSession = Depends(db.session)) -> AuthOut:
     ch = await session.get(OtpChallenge, body.phone)
-    if ch is None or ch.expires_at < datetime.now(timezone.utc):
+    if ch is None or ch.expires_at < datetime.now(UTC):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "OTP expired. Request a new one.")
     if ch.attempts >= settings.otp_max_attempts:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts. Request a new OTP.")
@@ -126,11 +119,12 @@ async def verify(body: VerifyIn, session: AsyncSession = Depends(db.session)) ->
         user = await session.scalar(select(User).where(User.phone == body.phone))
         if user is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
-    user.last_login_at = datetime.now(timezone.utc)
+    user.last_login_at = datetime.now(UTC)
     await session.delete(ch)
     await session.commit()
     await session.refresh(user)
-    return AuthOut(access_token=create_access_token(user.id, user.nickname), user=MeOut.model_validate(user))
+    return AuthOut(access_token=create_access_token(user.id, user.nickname, user.role),
+                   user=MeOut.model_validate(user))
 
 
 async def _load_me(session: AsyncSession, me: CurrentUser) -> User:

@@ -19,12 +19,21 @@ from typing import Any, TypedDict
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
-from . import nlu
-from .clients import IssueClient, ServiceError
 from aasha_common.languages import detect_language
 
+from . import nlu
+from .clients import IssueClient, ServiceError
 from .messages import (
-    CURRENT_LOCATION, STATUS_SPOKEN, describe, has_templates, number, ordinal, people, pick, r_of_n, say,
+    CURRENT_LOCATION,
+    STATUS_SPOKEN,
+    describe,
+    has_templates,
+    number,
+    ordinal,
+    people,
+    pick,
+    r_of_n,
+    say,
     who_reported,
 )
 

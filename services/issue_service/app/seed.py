@@ -1,38 +1,26 @@
 """Idempotent seeding of reference data and (optionally) demo issues."""
 import logging
-import random
 from datetime import timedelta
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aasha_common.auth import CurrentUser
 from aasha_common.demo import DEMO_USERS
 
 from .geo import Geocoder
-from .models import Area, Category, Issue, Officer
+from .models import Area, Category, Issue
 from .schemas import ReportCreate
 from .seed_data import (
-    AREA_NAMES, AREAS, CATEGORIES, CATEGORY_SPOKEN, DEMO_FIRST, DEMO_ISSUES, DEMO_LAST, HIGHER_DESIGNATION, LOCAL_DESIGNATIONS,
+    AREA_NAMES,
+    AREAS,
+    CATEGORIES,
+    CATEGORY_SPOKEN,
+    DEMO_ISSUES,
 )
 from .service import IssueService, utcnow
 
 log = logging.getLogger(__name__)
-
-
-async def upgrade_schema(session: AsyncSession) -> None:
-    """Tiny in-place upgrades for databases created by earlier prototype builds (Alembic later)."""
-    await session.execute(text("ALTER TABLE categories ADD COLUMN IF NOT EXISTS names JSON"))
-    await session.execute(text("ALTER TABLE categories DROP COLUMN IF EXISTS name_kn"))
-    await session.execute(text("ALTER TABLE issues ADD COLUMN IF NOT EXISTS titles JSON"))
-    await session.execute(text("ALTER TABLE categories ADD COLUMN IF NOT EXISTS spoken JSON"))
-    await session.execute(text("ALTER TABLE areas ADD COLUMN IF NOT EXISTS names JSON"))
-    # Earlier builds stored mechanical "<category> - <Area>" local titles; drop them so replies use the
-    # natural phrasing built from spoken category + local area names instead.
-    for lang in ("kn", "hi"):
-        await session.execute(text(
-            f"UPDATE issues SET titles = (titles::jsonb - '{lang}')::json WHERE titles->>'{lang}' LIKE '% - %'"))
-    await session.commit()
 
 
 async def seed_reference(session: AsyncSession) -> None:
@@ -52,24 +40,6 @@ async def seed_reference(session: AsyncSession) -> None:
         kn, hi = AREA_NAMES[area.name]
         area.names = {"kn": kn, "hi": hi}
 
-    if not await session.scalar(select(func.count()).select_from(Officer)):
-        rnd = random.Random(42)
-        person = lambda: f"{rnd.choice(DEMO_FIRST)} {rnd.choice(DEMO_LAST)} (demo)"  # noqa: E731
-        areas = (await session.scalars(select(Area))).all()
-        for area in areas:
-            slug = area.name.lower().replace(" ", "").replace("-", "")
-            for dept, designation in LOCAL_DESIGNATIONS.items():
-                session.add(Officer(
-                    area_id=area.id, state=area.state, district=area.district, level="local", department=dept,
-                    designation=designation, name=person(),
-                    email=f"{dept.split()[0].lower()}.{slug}@demo.aasha.invalid",
-                ))
-        for district, state in {(a.district, a.state) for a in areas}:
-            slug = district.lower().replace(" ", "")
-            session.add(Officer(
-                area_id=None, state=state, district=district, level="higher", department="All departments",
-                designation=HIGHER_DESIGNATION, name=person(), email=f"commissioner.{slug}@demo.aasha.invalid",
-            ))
     await session.commit()
 
 

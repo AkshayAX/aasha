@@ -2,16 +2,17 @@
 
 * Dedup: a new report joins an existing issue of the same category if it is within the
   category's `dedup_radius_m` and the issue was active (or resolved) within `dedup_window_days`.
-  Reporting a resolved issue again counts as an "unresolved" vote and can reopen it.
+  Reporting a resolved issue again counts as an "unresolved" vote and reopens it unless the "fixed"
+  votes still win outright (a fresh sighting beats a tie).
 * Resolution: only active reporters may vote. Each reporter's latest vote counts;
-  strict majority of cast votes decides resolved vs open, ties keep the current status.
+  strict majority of cast votes decides resolved vs open; ties from votes keep the current status.
 * Deletion: nobody can delete an issue. A reporter may withdraw their own report only within
   the category's `deletion_window_hours` (soft delete, kept for audit).
 """
 import logging
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, func, or_, select, text
@@ -19,11 +20,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aasha_common.auth import CurrentUser
 
-from .geo import Geocoder, bbox_filter, haversine_sql
+from .geo import Geocoder, bbox_filter, haversine_sql, locate
 from .models import Category, Issue, IssueEvent, Report, Vote
 from .schemas import (
-    AreaOut, EventOut, IssueDetailOut, IssueOut, IssuePatch, MyParticipation, ReportCreate,
-    ReportCreatedOut, ReportOut,
+    AreaOut,
+    EventOut,
+    IssueDetailOut,
+    IssueOut,
+    IssuePatch,
+    MyParticipation,
+    ReportCreate,
+    ReportCreatedOut,
+    ReportOut,
+    WardOut,
 )
 
 log = logging.getLogger(__name__)
@@ -34,7 +43,7 @@ REP_FIRST_VOTE = 2
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def issue_out(issue: Issue, distance_m: float | None = None) -> IssueOut:
@@ -45,6 +54,7 @@ def issue_out(issue: Issue, distance_m: float | None = None) -> IssueOut:
         description=issue.description, severity=issue.severity,
         lat=issue.lat, lng=issue.lng, address=issue.address,
         area=AreaOut.model_validate(issue.area) if issue.area else None,
+        ward=WardOut.model_validate(issue.ward) if issue.ward else None,
         photo_url=issue.photo_url, status=issue.status, reporters_count=issue.reporters_count,
         resolved_votes=issue.resolved_votes, unresolved_votes=issue.unresolved_votes,
         reopened_count=issue.reopened_count, created_by_nick=issue.created_by_nick,
@@ -131,7 +141,8 @@ class IssueService:
         return [issue_out(i, d) for i, d in rows]
 
     # ---------- create ----------
-    async def create_report(self, user: CurrentUser, body: ReportCreate, now: datetime | None = None) -> ReportCreatedOut:
+    async def create_report(self, user: CurrentUser, body: ReportCreate,
+                            now: datetime | None = None) -> ReportCreatedOut:
         now = now or utcnow()
         cat = await self.category(body.category_id)
         # Serialise dedup decisions per category so two simultaneous reports can't both create an issue.
@@ -162,20 +173,22 @@ class IssueService:
                 self.session.add(Vote(issue_id=issue.id, user_id=user.id, vote="unresolved", created_at=now))
                 self._event(issue, "voted_unresolved", user, now, via="new_report")
                 await self.session.flush()
-                reopened = await self.recompute_status(issue, now)
+                reopened = await self.recompute_status(issue, now, fresh_sighting=True)
             await self.session.flush()
             report_id = existing.id if existing else (await self.active_report(issue.id, user.id)).id
             return ReportCreatedOut(merged=True, reopened=reopened, already_reported=existing is not None,
                                     issue=issue_out(issue), report_id=report_id)
 
-        geo = await self.geocoder.reverse(self.session, body.lat, body.lng)
+        geo = await locate(self.geocoder, self.session, body.lat, body.lng)
         issue = Issue(
             category_id=cat.id, title=body.title.strip(),
             titles={"en": body.title.strip(),
-                    **({body.language: body.title_local.strip()} if body.title_local and body.language != "en" else {})},
+                    **({body.language: body.title_local.strip()}
+                       if body.title_local and body.language != "en" else {})},
             description=body.description.strip(),
             severity=body.severity, lat=body.lat, lng=body.lng, address=geo.address,
-            area_id=geo.area.id if geo.area else None, photo_url=body.photo_url, status="open",
+            area_id=geo.area.id if geo.area else None, ward_id=geo.ward.id if geo.ward else None,
+            photo_url=body.photo_url, status="open",
             reporters_count=1, created_by=user.id, created_by_nick=user.nickname,
             created_at=now, last_reported_at=now,
         )
@@ -189,14 +202,17 @@ class IssueService:
         self.session.add(report)
         self._event(issue, "reported", user, now)
         await self.session.flush()
-        await self.session.refresh(issue, ["category", "area"])
+        await self.session.refresh(issue, ["category", "area", "ward"])
         self.reputation.append(ReputationChange(user.id, REP_NEW_ISSUE, "new_issue", issue.code))
         return ReportCreatedOut(merged=False, reopened=False, already_reported=False,
                                 issue=issue_out(issue), report_id=report.id)
 
     # ---------- votes ----------
-    async def recompute_status(self, issue: Issue, now: datetime) -> bool:
-        """Apply the majority rule. Returns True if the status changed."""
+    async def recompute_status(self, issue: Issue, now: datetime, *, fresh_sighting: bool = False) -> bool:
+        """Apply the majority rule. Returns True if the status changed.
+
+        `fresh_sighting`: someone just reported the problem again on the spot, so a tie reopens it.
+        """
         latest = (
             select(Vote.user_id, Vote.vote)
             .where(Vote.issue_id == issue.id,
@@ -217,7 +233,8 @@ class IssueService:
         new_status = issue.status
         if issue.resolved_votes > issue.unresolved_votes:
             new_status = "resolved"
-        elif issue.unresolved_votes > issue.resolved_votes:
+        elif issue.unresolved_votes > issue.resolved_votes or (
+                fresh_sighting and issue.unresolved_votes == issue.resolved_votes):
             new_status = "open"
         if new_status == issue.status:
             return False
@@ -285,7 +302,8 @@ class IssueService:
         if issue.created_by != user.id:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the original reporter can edit this issue")
         if issue.reporters_count > 1:
-            raise HTTPException(status.HTTP_409_CONFLICT, "Other citizens have confirmed this issue; it can't be edited")
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Other citizens have confirmed this issue; it can't be edited")
         if now > issue.created_at + timedelta(hours=issue.category.deletion_window_hours):
             raise HTTPException(status.HTTP_409_CONFLICT, "The edit window for this issue has passed")
         changes = body.model_dump(exclude_unset=True)
@@ -296,11 +314,12 @@ class IssueService:
         if "title" in changes:
             issue.titles = {**(issue.titles or {}), "en": changes["title"]}
         if {"lat", "lng"} & changes.keys():
-            geo = await self.geocoder.reverse(self.session, issue.lat, issue.lng)
+            geo = await locate(self.geocoder, self.session, issue.lat, issue.lng)
             issue.area_id, issue.address = (geo.area.id if geo.area else None), geo.address
+            issue.ward_id = geo.ward.id if geo.ward else None
         self._event(issue, "edited", user, now, fields=sorted(changes))
         await self.session.flush()
-        await self.session.refresh(issue, ["category", "area"])
+        await self.session.refresh(issue, ["category", "area", "ward"])
         return issue
 
     # ---------- reads ----------

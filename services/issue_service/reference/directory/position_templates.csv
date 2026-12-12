@@ -1,0 +1,19 @@
+office_kind,role,department,title
+ward,ae_works,roads,Assistant Engineer (Works)
+ward,health_inspector,swm,Junior Health Inspector (Solid Waste)
+ward,ward_officer,general,Ward Officer
+zone,ee_roads,roads,Executive Engineer (Roads)
+zone,ee_swd,swd,Executive Engineer (Storm Water Drains)
+zone,ee_electrical,electrical,Executive Engineer (Electrical)
+zone,zonal_health_officer,swm,Zonal Health Officer
+zone,range_forest_officer,forest,Range Forest Officer
+zone,ad_animal_husbandry,animal_husbandry,Assistant Director (Animal Husbandry)
+zone,joint_commissioner,general,Joint Commissioner (Zone)
+corporation,chief_engineer_roads,roads,Chief Engineer (Roads)
+corporation,chief_engineer_swd,swd,Chief Engineer (Storm Water Drains)
+corporation,chief_engineer_electrical,electrical,Chief Engineer (Electrical)
+corporation,chief_health_officer,swm,Chief Health Officer
+corporation,dcf,forest,Deputy Conservator of Forests
+corporation,jd_animal_husbandry,animal_husbandry,Joint Director (Animal Husbandry)
+corporation,commissioner,general,Commissioner
+agency,grievance_cell,water,Grievance Cell

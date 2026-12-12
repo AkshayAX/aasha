@@ -1,0 +1,26 @@
+# Tooling for every backend service (each service is deployed as its own image; see Dockerfile).
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+extend-exclude = ["**/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "BLE", "RUF"]
+ignore = [
+  "B008",    # FastAPI's Depends()/File()/Query() in argument defaults is the framework's idiom
+  "RUF001", "RUF002", "RUF003",  # Kannada / Hindi text is intentional
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Language data: phrase lists and reply templates in Kannada / Hindi / English read best one per line.
+"agent_service/app/{nlu,messages,rules}.py" = ["E501"]
+"agent_service/app/agent/{tools,prompt}.py" = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["aasha_common", "app", "testing"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning:langchain.*"]

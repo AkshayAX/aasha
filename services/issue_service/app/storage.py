@@ -2,7 +2,7 @@
 import logging
 import uuid
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
@@ -17,7 +17,7 @@ class Storage(ABC):
 
     @staticmethod
     def make_key(content_type: str) -> str:
-        day = datetime.now(timezone.utc).strftime("%Y/%m/%d")
+        day = datetime.now(UTC).strftime("%Y/%m/%d")
         return f"{day}/{uuid.uuid4().hex}{ALLOWED_TYPES[content_type]}"
 
     @abstractmethod

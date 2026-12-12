@@ -261,6 +261,15 @@ function DraftCard({ draft, onChange, onConfirm, onCancel, geoPos, busy }: {
   useEffect(() => {
     if (draft.lat == null && geoPos) onChange({ lat: geoPos.lat, lng: geoPos.lng });
   }, [geoPos]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The pin moved: look up which ward (and locality) it is in now, so the card shows who is responsible.
+  useEffect(() => {
+    if (draft.lat == null || draft.lng == null || draft.ward || draft.place) return;
+    let live = true;
+    Api.geocode(draft.lat, draft.lng)
+      .then((g) => { if (live) onChange({ ward: g.ward, place: g.area?.name ?? null }); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [draft.lat, draft.lng]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="draft-card">
@@ -297,8 +306,11 @@ function DraftCard({ draft, onChange, onConfirm, onCancel, geoPos, busy }: {
           </select>
         </label>
       </div>
-      <div className="label">{t("location")}{draft.place ? ` · ${draft.place}` : ""}</div>
-      <LocationPicker value={loc} onChange={(p) => onChange({ lat: p.lat, lng: p.lng, place: null })} />
+      <div className="label">
+        {t("location")}
+        {draft.ward ? ` · ${t("ward")} ${draft.ward.number} ${draft.ward.names?.[lang] || draft.ward.name}` : draft.place ? ` · ${draft.place}` : ""}
+      </div>
+      <LocationPicker value={loc} onChange={(p) => onChange({ lat: p.lat, lng: p.lng, place: null, ward: null })} />
       {draft.photo_url && <img className="draft-photo" src={draft.photo_url} alt="" />}
       <div className="quick-actions">
         <button className="btn primary" onClick={onConfirm} disabled={busy || !loc}><Icon name="check" size={18} /> {t("confirmPost")}</button>

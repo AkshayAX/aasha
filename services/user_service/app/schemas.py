@@ -68,6 +68,7 @@ class PublicUserOut(BaseModel):
 
 class MeOut(PublicUserOut):
     id: uuid.UUID
+    role: str = "citizen"
     phone: str
     real_name: str
     preferred_language: str

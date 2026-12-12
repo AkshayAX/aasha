@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +35,29 @@ class AreaOut(BaseModel):
     lng: float
 
 
+class WardOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    number: str
+    name: str
+    names: dict[str, str] | None = None
+    body: str
+    zone: str | None = None
+    district: str
+    state: str
+    lgd_code: str | None = None
+
+
+class WardDetailOut(WardOut):
+    current: bool
+    open: int
+    resolved: int
+    open_high_severity: int
+    median_days_to_resolve: float | None
+    oldest_open_days: int | None
+    boundary_source: str
+
+
 class IssueOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: uuid.UUID
@@ -50,6 +73,7 @@ class IssueOut(BaseModel):
     lng: float
     address: str | None
     area: AreaOut | None
+    ward: WardOut | None = None
     photo_url: str | None
     status: str
     reporters_count: int
@@ -147,17 +171,26 @@ class Page(BaseModel):
 class GeocodeOut(BaseModel):
     area: AreaOut | None
     address: str | None
+    ward: WardOut | None = None
 
 
-class OfficerOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-    id: int
-    level: str
+class ResponsibleStep(BaseModel):
+    level: int                 # 1 ward, 2 zone, 3 corporation / agency
+    office: str
+    office_kind: str
+    title: str
     department: str
-    designation: str
-    name: str
-    email: str
-    phone: str | None
-    state: str
-    district: str
-    area_id: int | None
+    holder_name: str | None    # only for verified (or clearly demo) contacts
+    contact_status: str        # verified | unverified | demo
+    verified_at: date | None
+    source_url: str | None
+    recipient: bool            # the post Aasha's mail goes to
+
+
+class ResponsibleOut(BaseModel):
+    status: str                # routed | needs_contact | no_directory | no_ward
+    department: str | None
+    agency: str | None
+    agency_helpline: str | None
+    note: str | None
+    chain: list[ResponsibleStep]

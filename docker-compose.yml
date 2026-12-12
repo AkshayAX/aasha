@@ -7,39 +7,74 @@ x-service: &service
     - path: .env
       required: false
   environment: &service-env
-    DATABASE_URL: postgresql+asyncpg://aasha:aasha@postgres:5432/aasha
+    DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-aasha}:${POSTGRES_PASSWORD:-aasha}@postgres:5432/${POSTGRES_DB:-aasha}
     USER_SERVICE_URL: http://user-service:8000
     ISSUE_SERVICE_URL: http://issue-service:8000
   depends_on:
     postgres:
       condition: service_healthy
 
+# One-shot jobs: apply migrations and seed before the services that own those tables start.
+x-job: &job
+  restart: "no"
+  env_file:
+    - path: .env
+      required: false
+  environment: *service-env
+  depends_on:
+    postgres:
+      condition: service_healthy
+
 services:
   postgres:
-    image: postgres:16-alpine
+    # Postgres 16 + PostGIS (ward polygons). Multi-arch build by the PostGIS docker maintainer: runs natively on
+    # Intel and Apple Silicon (the official postgis/postgis images are amd64-only).
+    image: imresamu/postgis:16-3.5-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: aasha
-      POSTGRES_PASSWORD: aasha
-      POSTGRES_DB: aasha
+      POSTGRES_USER: ${POSTGRES_USER:-aasha}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aasha}
+      POSTGRES_DB: ${POSTGRES_DB:-aasha}
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U aasha -d aasha"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]  # TCP: skips the init-only socket server
       interval: 5s
       timeout: 3s
       retries: 20
 
+  user-migrate:
+    <<: *job
+    image: aasha/user-service:local   # built by user-service below
+    pull_policy: never
+    command: ["python", "-m", "app.cli", "bootstrap"]
+
+  issue-migrate:
+    <<: *job
+    image: aasha/issue-tools:local
+    build: { context: ./services, target: tools, args: { SERVICE: issue_service } }
+    volumes:
+      - boundaries:/data/boundaries   # cache of pinned boundary files, downloaded on first run
+    command: ["python", "-m", "app.cli", "bootstrap"]
+
   user-service:
     <<: *service
-    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: user_service } }
+    image: aasha/user-service:local
+    build: { context: ./services, target: runtime, args: { SERVICE: user_service } }
+    depends_on:
+      user-migrate:
+        condition: service_completed_successfully
     environment:
       <<: *service-env
       SERVICE_NAME: user-service
 
   issue-service:
     <<: *service
-    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: issue_service } }
+    image: aasha/issue-service:local
+    build: { context: ./services, target: runtime, args: { SERVICE: issue_service } }
+    depends_on:
+      issue-migrate:
+        condition: service_completed_successfully
     environment:
       <<: *service-env
       SERVICE_NAME: issue-service
@@ -49,7 +84,8 @@ services:
 
   agent-service:
     <<: *service
-    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: agent_service } }
+    image: aasha/agent-service:local
+    build: { context: ./services, target: runtime, args: { SERVICE: agent_service } }
     environment:
       <<: *service-env
       SERVICE_NAME: agent-service
@@ -57,11 +93,12 @@ services:
       postgres:
         condition: service_healthy   # conversation memory (LangGraph checkpointer)
       issue-service:
-        condition: service_started
+        condition: service_healthy
 
   analytics-service:
     <<: *service
-    build: { context: ./services, dockerfile: Dockerfile, args: { SERVICE: analytics_service } }
+    image: aasha/analytics-service:local
+    build: { context: ./services, target: runtime, args: { SERVICE: analytics_service } }
     environment:
       <<: *service-env
       SERVICE_NAME: analytics-service
@@ -83,3 +120,4 @@ services:
 volumes:
   pgdata:
   uploads:
+  boundaries:

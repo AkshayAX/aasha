@@ -13,7 +13,7 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from langchain_core.messages import ToolMessage
@@ -72,6 +72,13 @@ def _area_label(area: dict | None, lang: str) -> str | None:
     return (area.get("names") or {}).get(lang) or area["name"]
 
 
+def _ward_label(ward: dict | None, lang: str) -> dict | None:
+    if not ward:
+        return None
+    return {"number": ward["number"], "name": (ward.get("names") or {}).get(lang) or ward["name"],
+            "corporation": ward["body"]}
+
+
 def compact(issue: dict, lang: str) -> dict:
     """What the model needs to talk about a complaint, nothing more (no internal ids, no reporters)."""
     titles = issue.get("titles") or {}
@@ -81,6 +88,7 @@ def compact(issue: dict, lang: str) -> dict:
         "category": issue["category_id"],
         "title": titles.get(lang) or issue["title"],
         "area": _area_label(issue.get("area"), lang),
+        "ward": _ward_label(issue.get("ward"), lang),
         "status": issue["status"],
         "reporters": issue["reporters_count"],
         "votes_resolved": issue["resolved_votes"],
@@ -279,6 +287,9 @@ async def draft_complaint(
             draft["place"] = geo["area"]["name"] if geo.get("area") else None
             draft["place_local"] = _area_label(geo.get("area"), ctx.language)
             facts["locality"] = draft["place_local"]
+            if geo.get("ward"):
+                draft["ward"] = geo["ward"]
+                facts["ward"] = _ward_label(geo["ward"], ctx.language)
             nearby = await ctx.issues.nearby(loc["lat"], loc["lng"], cat["id"])
             open_near = [i for i in nearby if i["status"] != "withdrawn"]
             if open_near and ctx.issues.logged_in:
@@ -479,4 +490,4 @@ TOOLS = [my_complaints, complaint_details, search_complaints, nearby_complaints,
 
 
 def today_iso() -> str:
-    return datetime.now(timezone.utc).date().isoformat()
+    return datetime.now(UTC).date().isoformat()

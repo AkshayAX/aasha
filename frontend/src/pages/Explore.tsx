@@ -12,6 +12,7 @@ export default function Explore() {
   const [items, setItems] = useState<Issue[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState("");
+  const [showWards, setShowWards] = useState(true);
 
   useEffect(() => {
     Api.issues({ status, category, limit: 500, sort: "reporters" })
@@ -41,8 +42,11 @@ export default function Explore() {
         <span><i className="dot open" /> {t("open")}</span>
         <span><i className="dot resolved" /> {t("resolved")}</span>
         <span className="muted">{lang === "kn" ? "ದೊಡ್ಡ ವೃತ್ತ = ಹೆಚ್ಚು ವರದಿಗಳು" : "Bigger circle = more reporters"}</span>
+        <label className="toggle">
+          <input type="checkbox" checked={showWards} onChange={(e) => setShowWards(e.target.checked)} /> {t("wards")}
+        </label>
       </div>
-      <IssuesMap issues={items} center={geo.pos} zoom={geo.pos ? 14 : 11} height="52vh" />
+      <IssuesMap issues={items} center={geo.pos} zoom={geo.pos ? 14 : 12} height="52vh" wards={showWards} />
       <h3 className="eyebrow">{lang === "kn" ? "ಹೆಚ್ಚು ವರದಿಯಾದವು" : "Most reported"}</h3>
       <div className="list">
         {items.slice(0, 20).map((i) => <IssueCard key={i.id} issue={i} />)}

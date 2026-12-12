@@ -10,6 +10,35 @@ export interface User {
   reputation: number;
   preferred_language: Lang;
   created_at: string;
+  role?: "citizen" | "admin";
+}
+
+export interface FileSpec {
+  kind: "contacts" | "routing";
+  title: string;
+  description: string;
+  key: string;
+  fields: { name: string; required: boolean; description: string; allowed: string[]; example: string }[];
+  template: string;
+}
+
+export interface UploadResult {
+  errors: string[];
+  summary: Record<string, number>;
+  changes: { key: string; title?: string; office?: string; fields: Record<string, [string | null, string | null]> }[];
+  applied: boolean;
+  dry_run: boolean;
+}
+
+export interface DirectoryImport {
+  id: number;
+  imported_at: string;
+  kind: string;
+  mode: string | null;
+  actor: string;
+  filename: string | null;
+  report: Record<string, unknown>;
+  has_file: boolean;
 }
 
 export interface Area {
@@ -35,6 +64,48 @@ export interface Category {
   deletion_window_hours: number;
 }
 
+export interface Ward {
+  id: number;
+  number: string;
+  name: string;
+  names?: Record<string, string> | null;
+  body: string;
+  zone?: string | null;
+  district: string;
+  state: string;
+  lgd_code?: string | null;
+}
+
+export interface WardDetail extends Ward {
+  current: boolean;
+  open: number;
+  resolved: number;
+  open_high_severity: number;
+  median_days_to_resolve: number | null;
+  oldest_open_days: number | null;
+  boundary_source: string;
+}
+
+export interface Responsible {
+  status: "routed" | "needs_contact" | "no_directory" | "no_ward";
+  department: string | null;
+  agency: string | null;
+  agency_helpline: string | null;
+  note: string | null;
+  chain: {
+    level: number;
+    office: string;
+    office_kind: string;
+    title: string;
+    department: string;
+    holder_name: string | null;
+    contact_status: "verified" | "unverified" | "demo";
+    verified_at: string | null;
+    source_url: string | null;
+    recipient: boolean;
+  }[];
+}
+
 export interface Issue {
   id: string;
   code: string;
@@ -49,6 +120,7 @@ export interface Issue {
   lng: number;
   address: string | null;
   area: Area | null;
+  ward?: Ward | null;
   photo_url: string | null;
   status: "open" | "resolved" | "withdrawn";
   reporters_count: number;
@@ -86,6 +158,7 @@ export interface Draft {
   lat: number | null;
   lng: number | null;
   place?: string | null;
+  ward?: Ward | null;
   photo_url?: string | null;
 }
 
@@ -168,7 +241,8 @@ export async function api<T>(path: string, init: RequestInit & { json?: unknown 
     throw new ApiError(res.status, msg);
   }
   const type = res.headers.get("content-type") || "";
-  return (type.includes("application/json") ? res.json() : res.blob()) as Promise<T>;
+  // application/json and structured +json types (e.g. application/geo+json)
+  return (/[/+]json\b/.test(type) ? res.json() : res.blob()) as Promise<T>;
 }
 
 export const Api = {
@@ -194,16 +268,43 @@ export const Api = {
   withdraw: (reportId: string) => api<Issue>(`/api/issues/reports/${reportId}`, { method: "DELETE" }),
   createReport: (b: Record<string, unknown>) =>
     api<{ merged: boolean; reopened: boolean; already_reported: boolean; issue: Issue }>("/api/issues/reports", { method: "POST", json: b }),
-  officers: (areaId: number) =>
-    api<{ id: number; level: string; department: string; designation: string; name: string; email: string }[]>(
-      `/api/issues/officers?area_id=${areaId}`,
-    ),
+  responsible: (issueId: string) => api<Responsible>(`/api/issues/${issueId}/responsible`),
+  admin: {
+    files: () => api<FileSpec[]>("/api/issues/admin/directory/files"),
+    upload: (kind: FileSpec["kind"], file: File, opts: { mode: "update" | "replace"; dryRun: boolean }) => {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      return api<UploadResult>(
+        `/api/issues/admin/directory/files/${kind}/upload?mode=${opts.mode}&dry_run=${opts.dryRun}`,
+        { method: "POST", body: fd });
+    },
+    imports: () => api<DirectoryImport[]>("/api/issues/admin/directory/imports"),
+    coverage: () => api<{ agencies: { code: string; name: string; ward_offices: number; posts: number; verified: number;
+      demo: number; oldest_verification: string | null }[]; last_sync: string | null }>("/api/issues/directory/coverage"),
+    /** Authenticated file download (template, export, an import's original file). */
+    download: async (path: string, filename: string) => {
+      const blob = await api<Blob>(path);
+      const url = URL.createObjectURL(blob);
+      const a = Object.assign(document.createElement("a"), { href: url, download: filename });
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+  },
   upload: (file: Blob) => {
     const fd = new FormData();
     fd.append("file", file, "photo.jpg");
     return api<{ url: string }>("/api/issues/uploads", { method: "POST", body: fd });
   },
-  geocode: (lat: number, lng: number) => api<{ area: Area | null; address: string | null }>(`/api/issues/geocode?lat=${lat}&lng=${lng}`),
+  geocode: (lat: number, lng: number) =>
+    api<{ area: Area | null; address: string | null; ward: Ward | null }>(`/api/issues/geocode?lat=${lat}&lng=${lng}`),
+  /** Ward outlines (GeoJSON, simplified for the zoom level) with open-issue counts. */
+  wardsInView: (b: { south: number; west: number; north: number; east: number }, zoom: number) =>
+    api<GeoJSON.FeatureCollection>(
+      `/api/issues/wards?min_lat=${b.south}&min_lng=${b.west}&max_lat=${b.north}&max_lng=${b.east}&zoom=${zoom}`),
+  ward: (id: number) => api<WardDetail>(`/api/issues/wards/${id}`),
+  boundarySources: () =>
+    api<{ key: string; title: string; version: string; licence: string; attribution: string; source_url: string }[]>(
+      "/api/issues/boundaries"),
 
   agentConfig: () => api<AgentConfig>("/api/agent/config"),
   turn: (b: { text: string; language: Lang; session: AgentSession; location?: { lat: number; lng: number } | null; photo_url?: string | null }) =>

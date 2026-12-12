@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lint
+        run: make lint
+      - name: Tests (each service against a throw-away Postgres)
+        run: make test
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build   # tsc type-check + production build
+
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fresh clone boots with no .env
+        run: |
+          docker compose up -d --build
+          for i in $(seq 1 60); do curl -fsS localhost:3000/api/agent/config > /dev/null && break; sleep 5; done
+      - name: Smoke test through the gateway
+        run: |
+          curl -fsS localhost:3000/ > /dev/null
+          curl -fsS localhost:3000/api/issues/categories | grep -q road_damage
+          curl -fsS localhost:3000/api/analytics/summary | grep -q issues
+          curl -fsS localhost:3000/api/agent/config | grep -q '"provider"'
+      - if: failure()
+        run: docker compose logs --tail=200

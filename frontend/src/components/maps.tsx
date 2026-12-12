@@ -1,9 +1,9 @@
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
-import { useEffect, useMemo } from "react";
-import { CircleMarker, MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { CircleMarker, GeoJSON, MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import { Link } from "react-router-dom";
-import { Issue } from "../api/client";
+import { Api, Issue } from "../api/client";
 import { useApp } from "../state/AppContext";
 
 const TILE = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -54,11 +54,52 @@ export function LocationPicker({ value, onChange, height = 200 }: {
   );
 }
 
-export function IssuesMap({ issues, height = 420, center, zoom = 11 }: {
+/** Ward outlines for the visible map area, refetched as the map moves; darker fill = more open complaints. */
+function WardLayer() {
+  const map = useMap();
+  const { t, lang } = useApp();
+  const [data, setData] = useState<GeoJSON.FeatureCollection | null>(null);
+  const [credit, setCredit] = useState("");
+  useEffect(() => {
+    Api.boundarySources()
+      .then((ds) => setCredit("Wards: " + ds.map((d) => `${d.attribution} (${d.licence})`).join("; ")))
+      .catch(() => {});
+  }, []);
+  const load = useCallback(() => {
+    const b = map.getBounds();
+    Api.wardsInView({ south: b.getSouth(), west: b.getWest(), north: b.getNorth(), east: b.getEast() }, map.getZoom())
+      .then(setData)
+      .catch(() => setData(null));
+  }, [map]);
+  useEffect(load, [load]);
+  useMapEvents({ moveend: load });
+  if (!Array.isArray(data?.features) || !data.features.length) return null;
+  return (
+    <GeoJSON
+      key={data.features.map((f) => f.id).join(",") + credit}
+      attribution={credit}
+      data={data}
+      style={(f) => {
+        const open = (f?.properties?.open_issues as number) || 0;
+        return { color: "#233d6b", weight: 1, opacity: 0.55, fillColor: "#b3352d", fillOpacity: Math.min(open * 0.06, 0.3) };
+      }}
+      onEachFeature={(f, layer) => {
+        const p = f.properties as { number: string; name: string; names?: Record<string, string>; body: string; open_issues: number };
+        layer.bindTooltip(
+          `<strong>${t("ward")} ${p.number} · ${p.names?.[lang] || p.name}</strong><br>${p.body}<br>${p.open_issues} ${t("openInWard")}`,
+          { sticky: true },
+        );
+      }}
+    />
+  );
+}
+
+export function IssuesMap({ issues, height = 420, center, zoom = 11, wards = false }: {
   issues: Issue[];
   height?: number | string;
   center?: { lat: number; lng: number } | null;
   zoom?: number;
+  wards?: boolean;
 }) {
   const { t, issueTitle } = useApp();
   const c = center || BENGALURU;
@@ -67,6 +108,7 @@ export function IssuesMap({ issues, height = 420, center, zoom = 11 }: {
       <MapContainer center={[c.lat, c.lng]} zoom={zoom} style={{ height: "100%" }}>
         <TileLayer url={TILE} attribution={ATTR} />
         {center && <Recenter lat={center.lat} lng={center.lng} zoom={zoom} />}
+        {wards && <WardLayer />}
         {issues.map((i) => (
           <CircleMarker
             key={i.id}

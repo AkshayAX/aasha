@@ -8,6 +8,7 @@ import { AppProvider } from "./state/AppContext";
 // Heavier screens (charts, maps) load on demand to keep the voice screen fast on low-end phones.
 const MyIssues = lazy(() => import("./pages/MyIssues"));
 const IssueDetail = lazy(() => import("./pages/IssueDetail"));
+const Admin = lazy(() => import("./pages/Admin"));
 const Explore = lazy(() => import("./pages/Explore"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Profile = lazy(() => import("./pages/Profile"));
@@ -28,6 +29,7 @@ export default function App() {
               <Route path="dashboard" element={<Dashboard />} />
               <Route path="me" element={<Profile />} />
               <Route path="login" element={<Login />} />
+              <Route path="admin" element={<Admin />} />
               <Route path="*" element={<p className="muted">Page not found.</p>} />
             </Route>
           </Routes>

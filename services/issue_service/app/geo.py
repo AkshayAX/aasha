@@ -13,7 +13,7 @@ import httpx
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Area
+from .models import Area, Ward
 
 log = logging.getLogger(__name__)
 EARTH_RADIUS_M = 6_371_000.0
@@ -40,6 +40,7 @@ def bbox_filter(lat_col, lng_col, lat: float, lng: float, radius_m: float):
 class GeoResult:
     area: Area | None
     address: str | None
+    ward: Ward | None = None
 
 
 class Geocoder(ABC):
@@ -101,6 +102,23 @@ class NominatimGeocoder(Geocoder):
         except Exception as exc:  # noqa: BLE001
             log.warning("nominatim failed, using local geocoder: %s", exc)
             return await self.fallback.reverse(session, lat, lng)
+
+
+async def ward_at(session: AsyncSession, lat: float, lng: float) -> Ward | None:
+    """The current ward polygon containing the point (city layers beat the all-India layer)."""
+    point = func.ST_SetSRID(func.ST_MakePoint(lng, lat), 4326)
+    return await session.scalar(
+        select(Ward).where(Ward.current, func.ST_Covers(Ward.geom, point))
+        .order_by(Ward.priority.desc(), Ward.id.desc()).limit(1))
+
+
+async def locate(geocoder: Geocoder, session: AsyncSession, lat: float, lng: float) -> GeoResult:
+    """Locality (for names / search) + ward (for routing). No ward = outside every loaded boundary."""
+    geo = await geocoder.reverse(session, lat, lng)
+    geo.ward = await ward_at(session, lat, lng)
+    if geo.ward:
+        geo.address = f"Ward {geo.ward.number} {geo.ward.name}, {geo.ward.body}"[:255]
+    return geo
 
 
 def build_geocoder(settings) -> Geocoder:

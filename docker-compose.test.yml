@@ -1,0 +1,36 @@
+name: aasha-tests  # separate project: never touches the app stack or its volumes
+
+# Backend test suites, each in its service's `test` image against a throw-away Postgres (tmpfs).
+#   docker compose -f docker-compose.test.yml run --rm --build user-tests      # one suite
+#   make test                                                                  # all suites + lint
+x-tests: &tests
+  environment:
+    TEST_DATABASE_URL: postgresql+asyncpg://aasha:aasha@test-postgres:5432/postgres
+  depends_on:
+    test-postgres:
+      condition: service_healthy
+
+services:
+  test-postgres:
+    image: imresamu/postgis:16-3.5-alpine
+    environment: { POSTGRES_USER: aasha, POSTGRES_PASSWORD: aasha, POSTGRES_DB: postgres }
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U aasha"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  user-tests:
+    <<: *tests
+    build: { context: ./services, target: test, args: { SERVICE: user_service } }
+
+  issue-tests:
+    <<: *tests
+    build: { context: ./services, target: test, args: { SERVICE: issue_service } }
+
+  agent-tests:
+    build: { context: ./services, target: test, args: { SERVICE: agent_service } }
+
+  analytics-tests:
+    build: { context: ./services, target: test, args: { SERVICE: analytics_service } }

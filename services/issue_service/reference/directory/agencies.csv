@@ -1,0 +1,8 @@
+code,name,kind,parent_code,website,helpline,source_url,notes
+GBA,Greater Bengaluru Authority,authority,,https://gba.karnataka.gov.in,1533,https://en.wikipedia.org/wiki/Greater_Bengaluru_Authority,"Helpline 1533 is the former BBMP helpline; confirm it now serves GBA"
+GBA-1,Bengaluru Central City Corporation,city_corporation,GBA,,,https://en.wikipedia.org/wiki/Greater_Bengaluru_Authority,
+GBA-2,Bengaluru North City Corporation,city_corporation,GBA,,,https://en.wikipedia.org/wiki/Bengaluru_North_City_Corporation,
+GBA-3,Bengaluru East City Corporation,city_corporation,GBA,,,https://en.wikipedia.org/wiki/Bengaluru_East_City_Corporation,
+GBA-4,Bengaluru South City Corporation,city_corporation,GBA,,,https://en.wikipedia.org/wiki/Greater_Bengaluru_Authority,
+GBA-5,Bengaluru West City Corporation,city_corporation,GBA,https://bengaluruwest.karnataka.gov.in,,https://en.wikipedia.org/wiki/Bengaluru_West_City_Corporation,
+BWSSB,Bangalore Water Supply and Sewerage Board,utility,,https://bwssb.karnataka.gov.in,1916,https://en.wikipedia.org/wiki/Bangalore_Water_Supply_and_Sewerage_Board,"Water supply and sewer lines in Bengaluru; helpline to be confirmed"

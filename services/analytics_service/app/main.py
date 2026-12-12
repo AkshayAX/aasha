@@ -5,10 +5,12 @@ read replica or a warehouse fed by events; the API would not change.
 """
 import csv
 import io
-from datetime import datetime, timezone
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from functools import lru_cache
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,7 +32,16 @@ def get_settings() -> Settings:
 
 settings = get_settings()
 db = Database(settings.database_url, settings.db_pool_size, settings.db_max_overflow)
-app = create_app(settings, title="Aasha analytics-service", on_shutdown=lambda _: db.dispose())
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    yield
+    await db.dispose()
+
+
+app = create_app(settings, title="Aasha analytics-service", lifespan=lifespan,
+                 ready_checks={"database": db.ping})
 router = APIRouter(prefix="/api/analytics")
 
 
@@ -76,7 +87,8 @@ async def rows(session: AsyncSession, sql: str, params: dict) -> list[dict]:
 
 @router.get("/filters")
 async def filter_options(session: AsyncSession = Depends(db.session)) -> dict:
-    areas = await rows(session, "SELECT id, name, city, district, state FROM areas ORDER BY state, district, city, name", {})
+    areas = await rows(
+        session, "SELECT id, name, city, district, state FROM areas ORDER BY state, district, city, name", {})
     cats = await rows(session, "SELECT id, name_en, names, icon FROM categories ORDER BY sort_order", {})
     states: dict[str, dict] = {}
     for a in areas:
@@ -128,7 +140,7 @@ async def summary(f: Filters = Depends(), session: AsyncSession = Depends(db.ses
                count(*) FILTER (WHERE i.status = 'resolved') AS resolved
         {BASE} WHERE {f.where} GROUP BY a.state ORDER BY count(*) DESC""", f.params)
     return {"totals": totals, "by_category": by_category, "by_region": by_region, "by_state": by_state,
-            "generated_at": datetime.now(timezone.utc)}
+            "generated_at": datetime.now(UTC)}
 
 
 @router.get("/timeseries")
@@ -160,7 +172,7 @@ async def export_csv(f: Filters = Depends(), session: AsyncSession = Depends(db.
         writer.writerows(data)
     else:
         buf.write("no issues match these filters\n")
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
     return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
                              headers={"Content-Disposition": f'attachment; filename="aasha-issues-{stamp}.csv"'})
 

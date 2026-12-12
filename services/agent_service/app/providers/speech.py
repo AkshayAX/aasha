@@ -28,8 +28,8 @@ class ProviderError(RuntimeError):
     pass
 
 
-async def _post(url: str, *, timeout: float = 45, **kwargs) -> dict:
-    async with httpx.AsyncClient(timeout=timeout) as c:
+async def _post(url: str, *, timeout_s: float = 45, **kwargs) -> dict:
+    async with httpx.AsyncClient(timeout=timeout_s) as c:
         r = await c.post(url, **kwargs)
     if r.status_code >= 400:
         raise ProviderError(f"{r.status_code}: {r.text[:200]}")

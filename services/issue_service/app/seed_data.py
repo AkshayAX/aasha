@@ -1,7 +1,7 @@
 """Reference data. Categories carry the per-type dedup radius / time window / deletion window.
 
-Areas and officers are DEMO data: coordinates are approximate locality centroids and every
-officer name, email and phone number is fictional.
+Areas are approximate locality centroids (used for names / search; wards come from real boundary data).
+Responsible offices and their contacts live in reference/directory/ (see its README).
 """
 
 CATEGORIES = [
@@ -81,15 +81,6 @@ AREAS = [
     ("New Delhi - Connaught Place", "New Delhi", "New Delhi", "Delhi", 28.6315, 77.2167),
 ]
 
-LOCAL_DESIGNATIONS = {
-    "Roads & Infrastructure": "Assistant Executive Engineer (Roads)",
-    "Solid Waste Management": "Health Inspector (SWM)",
-    "Electrical": "Assistant Engineer (Electrical)",
-    "Water Supply & Sewerage": "Assistant Engineer (Water & Sewerage)",
-}
-HIGHER_DESIGNATION = "Zonal Joint Commissioner"
-DEMO_FIRST = ["Asha", "Manjunath", "Lakshmi", "Prakash", "Shruthi", "Girish", "Nandini", "Suresh"]
-DEMO_LAST = ["Rao", "Gowda", "Hegde", "Shetty", "Murthy", "Kulkarni", "Naik", "Patil"]
 
 # Demo issues: (area, category, title, description, days_ago, reporters(idx into DEMO_USERS),
 #               resolved_votes(idx), lat_off, lng_off, severity)

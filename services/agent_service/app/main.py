@@ -1,8 +1,10 @@
 """agent-service: voice assistant (LLM tool-calling agent with an offline rule-engine fallback)
 + pluggable speech providers."""
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
-from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, field_validator
 
@@ -12,7 +14,7 @@ from aasha_common.languages import as_dicts, validate_language
 
 from .agent.memory import Memory
 from .agent.runner import AgentRunner, TurnRequest
-from .clients import IssueClient, ServiceError, close_pool
+from .clients import IssueClient, ServiceError, close_pool, http_pool
 from .providers.chat import build_chat_model
 from .providers.speech import ProviderError, SpeechRegistry
 from .rules import build_rules_graph
@@ -23,25 +25,35 @@ settings = get_settings()
 chat = build_chat_model(settings)
 speech = SpeechRegistry(settings)
 memory = Memory()
-runner: AgentRunner | None = None
 
 
-async def startup(_: FastAPI) -> None:
-    global runner
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if chat:
         await memory.open(settings.database_url)
-    runner = AgentRunner(chat, memory.saver, build_rules_graph())
+    app.state.runner = AgentRunner(chat, memory.saver, build_rules_graph())
     log.info("LLM: %s | memory: %s | STT: %s | TTS: %s",
              f"{chat.provider}:{chat.model}" if chat else "none (rule engine)", memory.kind,
              speech.options("stt"), speech.options("tts"))
-
-
-async def shutdown(_: FastAPI) -> None:
+    yield
     await memory.close()
     await close_pool()
 
 
-app = create_app(settings, title="Aasha agent-service", on_startup=startup, on_shutdown=shutdown)
+async def issue_service_ready() -> None:
+    r = await http_pool().get(f"{settings.issue_service_url}/ready", timeout=2)
+    r.raise_for_status()
+
+
+app = create_app(settings, title="Aasha agent-service", lifespan=lifespan,
+                 ready_checks={"issue-service": issue_service_ready})
+
+
+def get_runner(request: Request) -> AgentRunner:
+    runner: AgentRunner | None = getattr(request.app.state, "runner", None)
+    if runner is None:
+        raise HTTPException(503, "Assistant is starting up, please retry")
+    return runner
 router = APIRouter(prefix="/api/agent")
 
 
@@ -81,12 +93,12 @@ class TTSIn(_LangModel):
 
 
 @router.get("/config")
-async def config() -> dict:
-    breaker = runner.breaker if runner else None
+async def config(runner: AgentRunner = Depends(get_runner)) -> dict:
+    breaker = runner.breaker
     return {
         "llm": {"provider": chat.provider if chat else "none", "model": chat.model if chat else None,
-                "available": bool(runner and runner.llm_ready), "memory": memory.kind,
-                "last_error": breaker.last_error if breaker else None},
+                "available": runner.llm_ready, "memory": memory.kind,
+                "last_error": breaker.last_error},
         "stt": {"default": speech.default("stt"), "options": speech.options("stt")},
         "tts": {"default": speech.default("tts"), "options": speech.options("tts")},
         "languages": as_dicts(),
@@ -94,9 +106,8 @@ async def config() -> dict:
 
 
 @router.post("/turn", response_model=TurnOut)
-async def turn(body: TurnIn, user: CurrentUser | None = Depends(optional_user)) -> TurnOut:
-    if runner is None:
-        raise HTTPException(503, "Assistant is starting up, please retry")
+async def turn(body: TurnIn, user: CurrentUser | None = Depends(optional_user),
+               runner: AgentRunner = Depends(get_runner)) -> TurnOut:
     issues = IssueClient(settings.issue_service_url, user.token if user else None)
     req = TurnRequest(text=body.text, language=body.language, session=body.session or {},
                       location=body.location.model_dump() if body.location else None, photo_url=body.photo_url)
