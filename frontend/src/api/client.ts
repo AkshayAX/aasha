@@ -13,6 +13,27 @@ export interface User {
   role?: "citizen" | "admin";
 }
 
+export type RegionLevel = "country" | "state" | "district" | "authority" | "city" | "ward";
+export interface RegionRef { code: string; level: RegionLevel; name: string }
+export interface RegionChild extends RegionRef {
+  open: number;
+  resolved: number;
+  median_days_to_resolve: number | null;
+  oldest_open_days: number | null;
+}
+export interface RegionPage extends RegionRef {
+  state_code: string | null;
+  breadcrumbs: RegionRef[];
+  office: { name: string; website: string | null; helpline: string | null } | null;
+  totals: { issues: number; open: number; resolved: number; open_high_severity: number; reports: number;
+    reopened: number; open_over_30_days: number; resolution_rate: number | null; median_days_to_resolve: number | null };
+  by_category: { id: string; name: string; open: number; resolved: number }[];
+  months: { month: string; reported: number; resolved: number }[];
+  oldest_open: { id: string; code: string; title: string; category_id: string; severity: string; reporters_count: number;
+    address: string | null; created_at: string; days_open: number }[];
+  children: { states?: RegionChild[]; districts?: RegionChild[]; cities?: RegionChild[]; wards?: RegionChild[] };
+}
+
 export interface OtpSent {
   provider: "sns" | "test" | "mock" | "log";
   masked_phone: string;
@@ -200,6 +221,7 @@ export interface IssueDetail extends Issue {
     my_vote: "resolved" | "unresolved" | null;
     my_vote_at: string | null;
   } | null;
+  regions: RegionRef[];
 }
 
 export interface Draft {
@@ -309,6 +331,9 @@ export const Api = {
     api<{ access_token: string; user: User }>("/api/users/auth/verify", { method: "POST", json: { phone, code } }),
   authOptions: () => api<{ sms: boolean; demo_numbers: string[]; demo_code: string | null }>("/api/users/auth/options"),
   me: () => api<User>("/api/users/me"),
+  region: (code: string, lang: string) => api<RegionPage>(`/api/issues/regions/${encodeURIComponent(code)}?lang=${lang}`),
+  regionSearch: (q: string) =>
+    api<(RegionRef & { state: string; issues?: number })[]>(`/api/issues/regions/search?q=${encodeURIComponent(q)}`),
   patchMe: (b: Partial<Pick<User, "real_name" | "preferred_language">>) => api<User>("/api/users/me", { method: "PATCH", json: b }),
   leaderboard: (period: "week" | "month" | "all" = "all", state?: string) =>
     api<LeaderRow[]>(`/api/users/leaderboard?period=${period}${state ? `&state=${state}` : ""}&limit=20`),

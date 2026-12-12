@@ -2,7 +2,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CircleMarker, GeoJSON, MapContainer, Marker, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Api, Issue } from "../api/client";
 import { useApp } from "../state/AppContext";
 
@@ -56,6 +56,7 @@ export function LocationPicker({ value, onChange, height = 200 }: {
 
 /** Ward outlines for the visible map area, refetched as the map moves; darker fill = more open complaints. */
 function WardLayer() {
+  const nav = useNavigate();
   const map = useMap();
   const { t, lang } = useApp();
   const [data, setData] = useState<GeoJSON.FeatureCollection | null>(null);
@@ -85,6 +86,7 @@ function WardLayer() {
       }}
       onEachFeature={(f, layer) => {
         const p = f.properties as { number: string; name: string; names?: Record<string, string>; body: string; open_issues: number };
+        layer.on("click", () => nav(`/regions/W-${f.id}`));
         layer.bindTooltip(
           `<strong>${t("ward")} ${p.number} · ${p.names?.[lang] || p.name}</strong><br>${p.body}<br>${p.open_issues} ${t("openInWard")}`,
           { sticky: true },

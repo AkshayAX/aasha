@@ -383,3 +383,28 @@ async def test_routing_rows_without_optional_columns_keep_the_agency(tmp_path):
     await sync()
     plan = await upload(b"scope,category_id,department\nGBA,water_supply,water\n", apply=False, kind="routing")
     assert plan["errors"] == [] and plan["summary"] == {"unchanged": 1}   # still routed to BWSSB
+
+
+async def test_startup_sync_is_skipped_when_nothing_changed(tmp_path):
+    """Restarts don't regenerate the directory; new boundaries, edited reference files or demo settings do."""
+    await load_gba(tmp_path)
+    assert (await sync(if_changed=True)).get("status") != "unchanged"       # first start builds it
+    assert (await sync(if_changed=True))["status"] == "unchanged"           # restart: skipped
+    assert (await sync(if_changed=True, include_demo=True, demo_email=DEMO_EMAIL)).get("status") != "unchanged"
+    assert (await sync(if_changed=True, include_demo=True, demo_email=DEMO_EMAIL))["status"] == "unchanged"
+
+    ref = tmp_path / "reference"
+    ref.mkdir()
+    for f in directory.REFERENCE_DIR.iterdir():
+        (ref / f.name).write_bytes(f.read_bytes())
+    same = await sync(if_changed=True, include_demo=True, demo_email=DEMO_EMAIL, reference_dir=ref)
+    assert same["status"] == "unchanged"                                    # same content, other path
+    with (ref / "body_overrides.csv").open("a") as fh:
+        fh.write("\n")
+    assert (await sync(if_changed=True, include_demo=True, demo_email=DEMO_EMAIL, reference_dir=ref)
+            ).get("status") != "unchanged"                                  # edited file: rebuilt
+
+    await load_gba(tmp_path, rows=WARDS[:2], version="v2")                  # new boundary version
+    assert (await sync(if_changed=True, include_demo=True, demo_email=DEMO_EMAIL, reference_dir=ref)
+            ).get("status") != "unchanged"
+    assert await sync() != {"status": "unchanged"}                          # explicit sync always runs

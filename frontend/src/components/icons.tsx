@@ -77,6 +77,7 @@ export function CategoryIcon({ id, ...rest }: P & { id: string }) {
 
 // ---------- interface
 const UI_PATHS = {
+  share: <><circle cx="17.5" cy="5.5" r="2.5" /><circle cx="6.5" cy="12" r="2.5" /><circle cx="17.5" cy="18.5" r="2.5" /><path d="m8.7 10.8 6.6-4M8.7 13.2l6.6 4" /></>,
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6" /></>,
   ledger: <><path d="M6 3.5h12v17H6z" /><path d="M9 8h6M9 11.5h6M9 15h3.5" /></>,
   map: <><path d="M3.5 6.5 9 4l6 2.5L20.5 4v13.5L15 20l-6-2.5L3.5 20z" /><path d="M9 4v13.5M15 6.5V20" /></>,

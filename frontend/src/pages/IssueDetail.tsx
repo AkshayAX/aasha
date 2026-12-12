@@ -84,6 +84,13 @@ export default function IssueDetail() {
         </div>
       </div>
       <p className="muted">{catName(issue.category_id)} · {placeLabel(issue, lang, t("ward"), true)}</p>
+      {issue.regions.length > 0 && (
+        <nav className="crumbs small" aria-label="Region pages">
+          {issue.regions.map((r, i) => (
+            <span key={r.code}>{i > 0 && " › "}<Link to={`/regions/${r.code}`}>{r.name}</Link></span>
+          ))}
+        </nav>
+      )}
       {issue.photo_url && <img className="detail-photo" src={issue.photo_url} alt={issue.title} />}
       <p>{issue.description}</p>
       {issue.severity === "high" && <p className="sev-high small"><Icon name="alert" size={14} /> {t("highSeverity")}</p>}

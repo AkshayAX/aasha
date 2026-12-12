@@ -20,7 +20,7 @@ from aasha_common.auth import CurrentUser, optional_user, require_admin, require
 from aasha_common.config import BaseServiceSettings
 from aasha_common.db import Database
 
-from . import boundaries, digest, directory, mailer
+from . import boundaries, digest, directory, mailer, regions
 from .directory import responsible_for
 from .geo import build_geocoder, locate, ward_at
 from .models import Area, BoundaryDataset, Category, DigestRun, DirectoryImport, Issue, OutboundMail, Report, Ward
@@ -233,6 +233,26 @@ async def ward_detail(ward_id: int, session: AsyncSession = Depends(db.session))
         oldest_open_days=int(stats.oldest_open_days) if stats.oldest_open_days else None,
         boundary_source=f"{source.title} ({source.version}), {source.attribution}, {source.licence}",
     )
+
+
+@router.get("/regions/search")
+async def region_search(q: str = Query(min_length=2, max_length=60),
+                        session: AsyncSession = Depends(db.session)) -> list[dict]:
+    """Find a state, district or city / town by name."""
+    return await regions.search(session, q)
+
+
+@router.get("/regions/{code}")
+async def region_page(code: str, lang: str = Query("en", max_length=5),
+                      session: AsyncSession = Depends(db.session)) -> Response:
+    """Public page data for a region: IN (India), IN-<state>, DIST-..., a city / town or authority code, W-<ward>.
+    Counts, time to resolve, monthly trend, oldest pending complaints and the regions one level down."""
+    region = await regions.resolve(session, code)
+    if region is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such region")
+    body = await regions.page(session, region, lang)
+    return Response(json.dumps(body, default=str, ensure_ascii=False), media_type="application/json",
+                    headers={"Cache-Control": "public, max-age=60"})
 
 
 @router.get("/directory/coverage")

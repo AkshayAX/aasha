@@ -218,6 +218,7 @@ class DirectoryImport(Base):
     content: Mapped[str | None] = mapped_column(Text)                   # the uploaded file, for audit / rollback
     files: Mapped[dict] = mapped_column(JSON)
     report: Mapped[dict] = mapped_column(JSON)
+    fingerprint: Mapped[str | None] = mapped_column(String(64))         # sync inputs (see directory.fingerprint)
 
 
 class Issue(Base):
@@ -225,6 +226,9 @@ class Issue(Base):
     __table_args__ = (
         Index("ix_issues_geo", "category_id", "lat", "lng"),
         Index("ix_issues_status_created", "status", "created_at"),
+        Index("ix_issues_region_state", "region_state", "status"),
+        Index("ix_issues_region_district", "region_district", "status"),
+        Index("ix_issues_region_body", "region_body", "status"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -240,6 +244,10 @@ class Issue(Base):
     area_id: Mapped[int | None] = mapped_column(ForeignKey("areas.id"), index=True)
     # Ward at the time of reporting; kept when ward maps are redrawn (see boundaries.load).
     ward_id: Mapped[int | None] = mapped_column(ForeignKey("wards.id"), index=True)
+    # Directory codes of the state / district / city the issue is in (app/regions.py), for region pages
+    region_state: Mapped[str | None] = mapped_column(String(4))
+    region_district: Mapped[str | None] = mapped_column(String(64))
+    region_body: Mapped[str | None] = mapped_column(String(64))
     photo_url: Mapped[str | None] = mapped_column(String(512))
     status: Mapped[str] = mapped_column(String(16), default="open")  # open | resolved | withdrawn
     reporters_count: Mapped[int] = mapped_column(Integer, default=1)

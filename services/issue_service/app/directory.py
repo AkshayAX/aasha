@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select, text, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .boundaries import LGD_STATES
@@ -167,16 +166,65 @@ def _ward_office_name(number: str, name: str | None) -> str:
     return f"Ward {number} office" if plain in ("", number) else f"Ward {number} {name.strip()} office"
 
 
-async def _bulk_upsert(session: AsyncSession, model, rows: list[dict[str, Any]], update_cols: list[str],
-                       chunk: int = 2000) -> None:
-    for i in range(0, len(rows), chunk):
-        stmt = pg_insert(model).values(rows[i:i + chunk])
-        await session.execute(stmt.on_conflict_do_update(
-            index_elements=["code"], set_={c: stmt.excluded[c] for c in update_cols}))
+async def _stage(session: AsyncSession, table: str, columns: list[str], rows: list[dict[str, Any]]) -> str:
+    """Bulk-load rows into a temporary table shaped like `table` (COPY, the fastest path into Postgres).
+    Dropped at commit. Returns its name."""
+    stage = f"stage_{table}"
+    cols = ", ".join(columns)
+    await session.execute(text(f"DROP TABLE IF EXISTS {stage}"))
+    await session.execute(text(f"CREATE TEMP TABLE {stage} ON COMMIT DROP AS SELECT {cols} FROM {table} WITH NO DATA"))
+    records = [tuple(json.dumps(v, ensure_ascii=False) if isinstance(v, dict | list) else v for v in
+                     (r[c] for c in columns)) for r in rows]
+    raw = await (await session.connection()).get_raw_connection()
+    await raw.driver_connection.copy_records_to_table(stage, records=records, columns=columns)
+    return stage
+
+
+async def _bulk_upsert(session: AsyncSession, model, rows: list[dict[str, Any]], update_cols: list[str]) -> None:
+    """Insert or update by `code` from a COPY-loaded staging table in one statement; rows whose values are
+    unchanged are not rewritten (no dead tuples or WAL for a no-op resync)."""
+    if not rows:
+        return
+    # raw SQL skips the model's Python-side defaults: apply them as the ORM would on insert
+    defaults = {c.name: c.default.arg for c in model.__table__.columns
+                if c.name not in rows[0] and c.default is not None and c.default.is_scalar}
+    if defaults:
+        rows = [defaults | r for r in rows]
+    table, columns = model.__tablename__, list(rows[0])
+    stage = await _stage(session, table, columns, rows)
+    cols = ", ".join(columns)
+    changed = " OR ".join(f"{table}.{c}::text IS DISTINCT FROM EXCLUDED.{c}::text" for c in update_cols)
+    await session.execute(text(f"""
+        INSERT INTO {table} ({cols}) SELECT {cols} FROM {stage}
+        ON CONFLICT (code) DO UPDATE SET {", ".join(f"{c} = EXCLUDED.{c}" for c in update_cols)}
+        WHERE {changed}"""))
+
+
+# Bump when the generation logic changes, so existing installs regenerate on their next start.
+STRUCTURE_VERSION = 1
+SYNC_LOCK = 4_711_002          # pg advisory lock: one directory sync at a time
+_REFERENCE_FILES = ("agencies.csv", "position_templates.csv", "routing.csv", "body_overrides.csv")
+
+
+async def fingerprint(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, demo_email: str | None = None,
+                      include_demo: bool = False) -> str:
+    """Hash of everything the generated directory depends on: the generator version, the reference files, the
+    current ward datasets, the categories and the demo settings. Equal fingerprint, equal directory."""
+    datasets = (await session.execute(text("""
+        SELECT key, sha256, states, id FROM boundary_datasets WHERE retired_at IS NULL ORDER BY key, id"""))).all()
+    categories = list(await session.scalars(select(Category.id).order_by(Category.id)))
+    inputs = {
+        "version": STRUCTURE_VERSION,
+        "files": {n: hashlib.sha256((reference_dir / n).read_bytes()).hexdigest() for n in _REFERENCE_FILES},
+        "datasets": [[d.key, d.sha256, d.states, d.id] for d in datasets],
+        "categories": categories,
+        "demo": [include_demo, demo_email if include_demo else None],
+    }
+    return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
 
 
 async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, demo_email: str | None = None,
-               include_demo: bool = False) -> dict[str, Any]:
+               include_demo: bool = False, if_changed: bool = False) -> dict[str, Any]:
     """Generate the national directory from every loaded ward layer and the reference files, in one transaction:
 
     * a state agency/office for every state (escalation: Urban Development / Municipal Administration)
@@ -186,9 +234,20 @@ async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, de
     * explicit agencies (agencies.csv: e.g. Bengaluru's corporations and BWSSB) override generated ones
 
     Validation errors abort the whole sync. What is no longer generated is deactivated, never deleted. Contacts are
-    never touched here (admins own them), except generating placeholders in demo mode."""
+    never touched here (admins own them), except generating placeholders in demo mode.
+
+    With if_changed, nothing is done when the inputs match the last successful sync (see fingerprint): startup
+    runs it this way, so a restart doesn't regenerate tens of thousands of rows for nothing."""
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": SYNC_LOCK})
+    fp = await fingerprint(session, reference_dir=reference_dir, demo_email=demo_email, include_demo=include_demo)
+    if if_changed:
+        last = await session.scalar(select(DirectoryImport.fingerprint).where(DirectoryImport.kind == "sync")
+                                    .order_by(DirectoryImport.id.desc()).limit(1))
+        if last == fp:
+            await session.rollback()
+            return {"status": "unchanged", "fingerprint": fp[:16]}
     res = SyncResult()
-    files = ("agencies.csv", "position_templates.csv", "routing.csv", "body_overrides.csv")
+    files = _REFERENCE_FILES
     for name in files:
         res.files[name] = hashlib.sha256((reference_dir / name).read_bytes()).hexdigest()[:16]
     errors: list[str] = []
@@ -313,17 +372,23 @@ async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, de
     await _bulk_upsert(session, Office, list(offices.values()), ["agency_id", "kind", "name", "names", "active"])
     office_ids = dict((await session.execute(select(Office.code, Office.id))).all())
     parent_rows = [{"id": office_ids[c], "parent_id": office_ids[p] if p else None} for c, p in parents.items()]
-    for i in range(0, len(parent_rows), 5000):
-        await session.execute(update(Office), parent_rows[i:i + 5000])
+    stage = await _stage(session, "offices", ["id", "parent_id"], parent_rows)
+    await session.execute(text(f"""
+        UPDATE offices o SET parent_id = s.parent_id FROM {stage} s
+        WHERE o.id = s.id AND o.parent_id IS DISTINCT FROM s.parent_id"""))
     if stale := before_offices - offices.keys():
         await session.execute(update(Office).where(Office.code.in_(stale)).values(active=False))
     res.counts["offices"] = len(offices)
     res.counts["offices_deactivated"] = len(stale)
 
-    await session.execute(text("DELETE FROM office_wards"))
     links = [{"office_id": office_ids[c], "ward_key": k} for c, keys in office_wards.items() for k in keys]
-    for i in range(0, len(links), 5000):
-        await session.execute(pg_insert(OfficeWard).values(links[i:i + 5000]))
+    stage = await _stage(session, "office_wards", ["office_id", "ward_key"], links)
+    await session.execute(text(f"""
+        DELETE FROM office_wards o WHERE NOT EXISTS (
+            SELECT 1 FROM {stage} s WHERE s.office_id = o.office_id AND s.ward_key = o.ward_key)"""))
+    await session.execute(text(f"""
+        INSERT INTO office_wards (office_id, ward_key) SELECT office_id, ward_key FROM {stage}
+        ON CONFLICT DO NOTHING"""))
     res.counts["wards_covered"] = len({k for keys in office_wards.values() for k in keys})
 
     # ---- posts from templates
@@ -364,7 +429,8 @@ async def sync(session: AsyncSession, *, reference_dir: Path = REFERENCE_DIR, de
         await session.rollback()
         raise DirectoryError(errors)
     report = res.report()
-    session.add(DirectoryImport(kind="sync", mode="structure", actor="system", files=res.files, report=report))
+    session.add(DirectoryImport(kind="sync", mode="structure", actor="system", files=res.files, report=report,
+                                fingerprint=fp))
     await session.commit()
     return report
 

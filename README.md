@@ -39,6 +39,21 @@ open http://localhost:3000                # demo login: 9000000001 … 900000000
 > Use Chrome or Edge for the built-in (free) speech recognition. Microphone and location work on
 > `localhost` without HTTPS.
 
+**First start takes a few minutes and needs internet.** Docker builds the images (measured at about
+2.5 minutes with cached base images; longer on a new machine while they download). Then a one-shot setup
+job runs, measured at about 1.5 minutes:
+1. creates the database;
+2. adds demo data;
+3. downloads the ward maps for India (~65 MB, pinned by checksum, cached in a Docker volume);
+4. loads ~68,000 wards;
+5. generates the officer directory (demo placeholders).
+
+Follow it with `docker compose logs -f issue-migrate`; the app answers once it finishes. Later starts take
+seconds: the maps are cached, and the directory is regenerated only when its inputs change (new
+boundaries, edited `reference/directory/*.csv`, or demo settings). No `.env` is needed: login code
+`123456`, mail saved as files, demo donations, and the rule-based assistant. Offline, the app still
+starts; complaints then use the nearest known locality instead of ward boundaries.
+
 ---
 
 ## What it does
@@ -209,7 +224,7 @@ How they are handled (`services/issue_service/app/boundaries.py`):
   "wards" for Mangalore), and BBMP's old 198-ward map in SBM is superseded by GBA 2025. City layers have
   priority over the all-India layer where both cover a point.
 * **Bootstrap** loads urban wards for all of India plus Bengaluru's newer GBA 2025 map (`BOUNDARIES_AUTOLOAD`,
-  `BOUNDARIES_STATES=all`). The first start takes a few minutes; offline, the app still starts.
+  `BOUNDARIES_STATES=all`). The first start takes a while (see Quick start); offline, the app still starts.
 * **State-aware versions.** A load records which states it covered, so loading more states later is a new version
   rather than "already loaded".
 ```bash
@@ -284,6 +299,25 @@ and **no contact is verified yet**. Known gaps:
   sent), `smtp` or `ses`.
 * **Admin → Digests:** shows who gets what, the exact mail, a "queue now" button and delivery status.
   CLI: `python -m app.cli digest preview|run daily|monthly`.
+
+## Public region pages
+* **Pages:** `/regions` covers all of India, with search for any state, district, city or town;
+  `/regions/<code>` covers one place. Each page shows:
+  * open and resolved counts and the share fixed;
+  * median days to fix, complaints pending over 30 days, and reopened false fixes;
+  * the longest-pending complaints, a 12-month reported-vs-fixed chart and a breakdown by category;
+  * the places one level down, ranked by open complaints;
+  * the office complaints go to, plus a Share button.
+* **Codes** are the directory's office codes, so a page and the office that answers for it share one id:
+  `IN` (India), `IN-29` (a state), `DIST-29-bengaluruurban`, `ULB-802814` (a city or town),
+  `GBA` / `GBA-5` (city authority and corporation), `W-<ward id>`.
+* **Every complaint rolls up** ward → city → district → state → India. Rural complaints roll up through
+  their district. Each issue stores its state, district and city codes (indexed), so each page is a
+  single aggregate query at national scale.
+* **Linked from:** every complaint (breadcrumb), the dashboard ("By place") and the map (click a ward).
+* **API:** `GET /api/issues/regions/{code}`, `GET /api/issues/regions/search?q=`. After loading new
+  boundaries, recompute with `python -m app.cli regions refresh`; bootstrap and `boundaries load` do it
+  automatically.
 
 ## Login codes (SMS)
 * **Delivery:** `OTP_PROVIDER=sns` sends the code by SMS through Amazon SNS on the transactional route.

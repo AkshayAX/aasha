@@ -7,6 +7,7 @@
     python -m app.cli boundaries fetch [KEY...]    # download pinned boundary files, verify checksums
     python -m app.cli boundaries load [KEY...] [--states 29,33|all]   # publish a new version into PostGIS
     python -m app.cli boundaries status            # loaded dataset versions
+    python -m app.cli regions refresh              # state / district / city of every issue (region pages)
     python -m app.cli directory sync               # offices from the ward layer + reference/directory/*.csv
     python -m app.cli directory import contacts FILE [--replace] [--apply]   # same checks as the admin upload
     python -m app.cli digest preview|run daily|monthly [--period YYYY-MM-DD] [--again]
@@ -82,11 +83,11 @@ async def autoload() -> None:
             log.warning("could not load ward boundaries %s (%s); complaints will use the nearest locality", key, exc)
 
 
-async def directory_sync(strict: bool = True) -> None:
+async def directory_sync(strict: bool = True, if_changed: bool = False) -> None:
     async with db.session_factory() as session:
         try:
             report = await directory.sync(session, include_demo=settings.seed_demo_data and settings.is_dev,
-                                          demo_email=settings.directory_demo_email)
+                                          demo_email=settings.directory_demo_email, if_changed=if_changed)
         except directory.DirectoryError as exc:
             if strict:
                 raise SystemExit(str(exc)) from exc
@@ -148,6 +149,15 @@ async def events_backfill() -> None:
         log.warning("events backfilled: %s", await events.backfill(session))
 
 
+async def regions_refresh() -> None:
+    from . import regions
+
+    async with db.session_factory() as session:
+        changed = await regions.refresh(session)
+        await session.commit()
+    log.warning("issue regions refreshed: %s changed", changed)
+
+
 async def _run(*steps) -> None:
     try:
         for step in steps:
@@ -167,6 +177,8 @@ def main(argv: list[str]) -> None:
     b.add_argument("action", choices=["fetch", "load", "status"])
     b.add_argument("keys", nargs="*", help=f"datasets (default: all of {', '.join(boundaries.DATASETS)})")
     b.add_argument("--states", help='LGD state codes, e.g. "29,33", or "all" (default: BOUNDARIES_STATES)')
+    r = sub.add_parser("regions", help="recompute the state / district / city of every issue")
+    r.add_argument("action", choices=["refresh"])
     d = sub.add_parser("directory")
     d.add_argument("action", choices=["sync", "import"])
     d.add_argument("kind", nargs="?", choices=list(directory.FILE_SPECS))
@@ -193,13 +205,16 @@ def main(argv: list[str]) -> None:
         asyncio.run(_run(seed()))
     elif args.cmd == "bootstrap":
         migrate()
-        asyncio.run(_run(seed(), autoload(), directory_sync(strict=False), events_backfill()))
+        asyncio.run(_run(seed(), autoload(), directory_sync(strict=False, if_changed=True), regions_refresh(),
+                         events_backfill()))
     elif args.cmd == "directory" and args.action == "import":
         if not (args.kind and args.file):
             parser.error("directory import needs KIND and FILE")
         asyncio.run(_run(directory_import(args.kind, Path(args.file), args.replace, args.apply)))
     elif args.cmd == "directory":
         asyncio.run(_run(directory_sync()))
+    elif args.cmd == "regions":
+        asyncio.run(_run(regions_refresh()))
     elif args.cmd == "digest":
         asyncio.run(_run(digest_cmd(args.action, args.kind, args.period, args.again)))
     elif args.cmd == "mail":
@@ -215,7 +230,7 @@ def main(argv: list[str]) -> None:
         if args.action == "fetch":
             asyncio.run(boundaries_fetch(keys))
         elif args.action == "load":
-            asyncio.run(_run(boundaries_load(keys, _states(args.states))))
+            asyncio.run(_run(boundaries_load(keys, _states(args.states)), regions_refresh()))
         else:
             asyncio.run(_run(boundaries_status()))
     else:

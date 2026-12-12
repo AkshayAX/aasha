@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { api, Api, Summary } from "../api/client";
 import { ErrorNote, Spinner } from "../components/common";
 import { Icon } from "../components/icons";
+import { MiniBar, Tile } from "../components/stats";
 import { useApp } from "../state/AppContext";
 
 // Categorical slots 1 & 2 of the validated palette; "resolved" is always slot 2 across charts.
@@ -67,7 +69,10 @@ export default function Dashboard() {
     <section className="dashboard viz-root">
       <div className="page-head">
         <h2>{lang === "kn" ? "ಸಾರ್ವಜನಿಕ ದೂರುಗಳ ವರದಿ" : "Public complaints report"}</h2>
-        <button className="btn ghost small" onClick={download}><Icon name="download" size={16} /> {t("download")}</button>
+        <div className="row-actions">
+          <Link className="btn ghost small" to="/regions"><Icon name="map" size={16} /> By place</Link>
+          <button className="btn ghost small" onClick={download}><Icon name="download" size={16} /> {t("download")}</button>
+        </div>
       </div>
 
       <div className="filters">
@@ -172,24 +177,5 @@ export default function Dashboard() {
         </>
       )}
     </section>
-  );
-}
-
-function Tile({ label, value, sub }: { label: string; value: number | string; sub?: string }) {
-  return (
-    <div className="tile">
-      <span className="tile-label">{label}</span>
-      <strong className="tile-value">{value}</strong>
-      {sub && <span className="tile-sub">{sub}</span>}
-    </div>
-  );
-}
-
-function MiniBar({ value, max }: { value: number; max: number }) {
-  return (
-    <span className="minibar" title={String(value)}>
-      <span style={{ width: `${(value / max) * 100}%` }} />
-      <em>{value}</em>
-    </span>
   );
 }

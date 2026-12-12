@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from aasha_common.auth import CurrentUser
 
+from . import regions
 from .events import emit, reporters
 from .geo import Geocoder, bbox_filter, haversine_sql, locate
 from .models import Category, Issue, IssueEvent, Report, Vote
@@ -30,6 +31,7 @@ from .schemas import (
     IssueOut,
     IssuePatch,
     MyParticipation,
+    RegionRef,
     ReportCreate,
     ReportCreatedOut,
     ReportOut,
@@ -186,6 +188,7 @@ class IssueService:
         )
         self.session.add(issue)
         await self.session.flush()
+        await regions.refresh(self.session, [issue.id])
         report = Report(
             issue_id=issue.id, user_id=user.id, user_nick=user.nickname, description=body.description,
             transcript=body.transcript, language=body.language, source=body.source,
@@ -309,6 +312,8 @@ class IssueService:
             issue.ward_id = geo.ward.id if geo.ward else None
         self._event(issue, "edited", user, now, fields=sorted(changes))
         await self.session.flush()
+        if {"lat", "lng"} & changes.keys():
+            await regions.refresh(self.session, [issue.id])
         await self.session.refresh(issue, ["category", "area", "ward"])
         return issue
 
@@ -335,9 +340,15 @@ class IssueService:
                     can_withdraw=utcnow() <= until, my_vote=last_vote.vote if last_vote else None,
                     my_vote_at=last_vote.created_at if last_vote else None,
                 )
+        here = (f"W-{issue.ward_id}" if issue.ward_id else issue.region_body or issue.region_district
+                or (f"IN-{issue.region_state}" if issue.region_state else None))
+        place = await regions.resolve(self.session, here) if here else None
+        trail = ([*await regions.breadcrumbs(self.session, place),
+                  {"code": place.code, "level": place.level, "name": place.name}] if place else [])
         return IssueDetailOut(
             **issue_out(issue).model_dump(),
             reports=[ReportOut.model_validate(r) for r in reports],
             timeline=[EventOut.model_validate(e) for e in events],
             me=me,
+            regions=[RegionRef(**c) for c in trail if c["code"] != regions.INDIA],
         )

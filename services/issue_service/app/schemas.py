@@ -115,10 +115,17 @@ class MyParticipation(BaseModel):
     my_vote_at: datetime | None
 
 
+class RegionRef(BaseModel):
+    code: str
+    level: str
+    name: str
+
+
 class IssueDetailOut(IssueOut):
     reports: list[ReportOut]
     timeline: list[EventOut]
     me: MyParticipation | None = None
+    regions: list[RegionRef] = []   # India > state > district > city > ward, for links to region pages
 
 
 class ReportCreate(BaseModel):

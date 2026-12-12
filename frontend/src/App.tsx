@@ -11,6 +11,7 @@ const IssueDetail = lazy(() => import("./pages/IssueDetail"));
 const Admin = lazy(() => import("./pages/Admin"));
 const Support = lazy(() => import("./pages/Support"));
 const Transparency = lazy(() => import("./pages/Transparency"));
+const Region = lazy(() => import("./pages/Region"));
 const Explore = lazy(() => import("./pages/Explore"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Profile = lazy(() => import("./pages/Profile"));
@@ -34,6 +35,8 @@ export default function App() {
               <Route path="admin" element={<Admin />} />
               <Route path="support" element={<Support />} />
               <Route path="transparency" element={<Transparency />} />
+              <Route path="regions" element={<Region />} />
+              <Route path="regions/:code" element={<Region />} />
               <Route path="*" element={<p className="muted">Page not found.</p>} />
             </Route>
           </Routes>

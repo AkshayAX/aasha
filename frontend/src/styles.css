@@ -386,3 +386,18 @@ tr.voided td .small { text-decoration: none; }
 .segmented button { border: 0; background: transparent; padding: 0.3rem 0.6rem; font: inherit; font-size: 0.82rem;
   cursor: pointer; color: var(--text-primary); }
 .segmented button.active { background: var(--brand); color: #fff; }
+
+/* region pages */
+.crumbs { margin: 0 0 0.3rem; color: var(--text-secondary); }
+.crumbs a { color: inherit; }
+.region-search { position: relative; margin-bottom: 1rem; }
+.region-search input { width: 100%; }
+.region-results { list-style: none; margin: 0.3rem 0 0; padding: 0.3rem 0; border: 1px solid var(--border);
+  border-radius: 6px; background: var(--surface-1); }
+.region-results li { padding: 0.35rem 0.7rem; }
+.pending-list { list-style: none; padding: 0; margin: 0; }
+.pending-list li { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.45rem 0;
+  border-bottom: 1px solid var(--rule); }
+.pending-list .days { margin-left: auto; flex: none; font-family: var(--mono); font-size: 0.85rem;
+  color: var(--text-secondary); }
+.pending-list .days.late { color: var(--text-primary); font-weight: 600; }
