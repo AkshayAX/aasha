@@ -15,20 +15,25 @@ export default function Admin() {
   const { user } = useApp();
   const [files, setFiles] = useState<FileSpec[] | null>(null);
   const [coverage, setCoverage] = useState<Coverage | null>(null);
-  const importList = usePaged<DirectoryImport>((cursor) => Api.admin.imports(cursor), []);
-  const imports = importList.items ?? [];
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [error, setError] = useState("");
 
   const refresh = useCallback(() => {
     Api.admin.coverage().then(setCoverage).catch(() => {});
-    void importList.reload();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    setHistoryVersion((v) => v + 1);
+  }, []);
   useEffect(() => {
     Api.admin.files().then(setFiles).catch((e) => setError(e.message));
     refresh();
   }, [refresh]);
 
   if (user && user.role !== "admin") return <Navigate to="/" replace />;
+  const total = (f: (r: Coverage["regions"][number]) => number) =>
+    (coverage?.regions ?? []).reduce((n, r) => n + f(r), 0).toLocaleString();
+  const coverageSummary = coverage
+    ? `${coverage.regions.length} states and union territories · ${total((r) => r.bodies)} cities and towns · `
+      + `${total((r) => r.posts)} posts · ${total((r) => r.verified)} verified`
+    : "…";
   if (!files) return error ? <ErrorNote error={error} /> : <Spinner />;
 
   return (
@@ -41,14 +46,14 @@ export default function Admin() {
       </p>
       <ErrorNote error={error} />
 
-      {coverage && (
-        <details className="coverage">
-          <summary>
-            Coverage: {coverage.regions.length} states and union territories ·{" "}
-            {coverage.regions.reduce((n, r) => n + r.bodies, 0).toLocaleString()} cities and towns ·{" "}
-            {coverage.regions.reduce((n, r) => n + r.posts, 0).toLocaleString()} posts ·{" "}
-            {coverage.regions.reduce((n, r) => n + r.verified, 0).toLocaleString()} verified
-          </summary>
+      <nav className="admin-jump" aria-label="Admin sections">
+        {SECTIONS.map(([id, label]) => (
+          <button key={id} className="chip" onClick={() => openSection(id)}>{label}</button>
+        ))}
+      </nav>
+
+      <AdminSection id="coverage" title="Coverage" summary={coverageSummary}>
+        {coverage && (
           <table className="board">
             <thead><tr><th>State</th><th>Cities / towns</th><th>Ward offices</th><th>Districts</th><th>Posts</th>
               <th>Verified</th><th>Placeholder</th></tr></thead>
@@ -62,19 +67,80 @@ export default function Admin() {
               ))}
             </tbody>
           </table>
-        </details>
-      )}
+        )}
+      </AdminSection>
 
-      <DigestAdmin />
+      <AdminSection id="digests" title="Digests" summary="Daily and monthly mail to the responsible posts; outbox">
+        <DigestAdmin />
+      </AdminSection>
 
-      <FundsAdmin />
+      <AdminSection id="funds" title="Funds" summary="Record and void expenses; donations with donor details">
+        <FundsAdmin />
+      </AdminSection>
 
       {files.map((spec) => (
-        <FileCard key={spec.kind} spec={spec} onApplied={refresh}
-          states={(coverage?.regions ?? []).filter((r) => r.code).map((r) => ({ code: r.code!, name: r.name }))} />
+        <AdminSection key={spec.kind} id={`file-${spec.kind}`} title={spec.title}
+          summary="Download, edit in a spreadsheet, check, apply">
+          <FileCard spec={spec} onApplied={refresh}
+            states={(coverage?.regions ?? []).filter((r) => r.code).map((r) => ({ code: r.code!, name: r.name }))} />
+        </AdminSection>
       ))}
 
-      <h3 className="eyebrow">Upload history</h3>
+      <AdminSection id="history" title="Upload history" summary="Every structure sync and upload, with the file">
+        <UploadHistory version={historyVersion} />
+      </AdminSection>
+    </section>
+  );
+}
+
+const SECTIONS: [string, string][] = [
+  ["coverage", "Coverage"], ["digests", "Digests"], ["funds", "Funds"],
+  ["file-contacts", "Contacts"], ["file-routing", "Routing"], ["history", "Upload history"],
+];
+const OPEN_KEY = (id: string) => `aasha.admin.open.${id}`;
+
+function openSection(id: string) {
+  const el = document.getElementById(id) as HTMLDetailsElement | null;
+  if (!el) return;
+  el.open = true;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+/**
+ * A collapsible admin section (native <details>: keyboard and screen-reader friendly). Its open/closed state
+ * is remembered on this device, and its content is only mounted once it has been opened, so closed sections
+ * don't fetch anything (the digest preview, for one, builds every mail for the period).
+ */
+function AdminSection({ id, title, summary, children }: {
+  id: string; title: string; summary?: string; children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(() => {
+    try { return localStorage.getItem(OPEN_KEY(id)) === "1"; } catch { return false; }
+  });
+  const [mounted, setMounted] = useState(open);
+  return (
+    <details id={id} className="admin-section" open={open} onToggle={(e) => {
+      const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+      setOpen(isOpen);
+      if (isOpen) setMounted(true);
+      try { localStorage.setItem(OPEN_KEY(id), isOpen ? "1" : "0"); } catch { /* private mode */ }
+    }}>
+      <summary>
+        <span className="admin-section-title">{title}</span>
+        {summary && <span className="admin-section-summary">{summary}</span>}
+      </summary>
+      <div className="admin-section-body">{mounted && children}</div>
+    </details>
+  );
+}
+
+function UploadHistory({ version }: { version: number }) {
+  const list = usePaged<DirectoryImport>((cursor) => Api.admin.imports(cursor), [version]);
+  const imports = list.items ?? [];
+  if (list.items === null) return <Spinner />;
+  return (
+    <>
+      <ErrorNote error={list.error} />
       <table className="board">
         <thead><tr><th>When</th><th>What</th><th>By</th><th>Result</th><th /></tr></thead>
         <tbody>
@@ -96,12 +162,12 @@ export default function Admin() {
           ))}
         </tbody>
       </table>
-      {importList.hasMore && (
-        <button className="btn ghost small load-more" onClick={importList.loadMore} disabled={importList.loading}>
-          {importList.loading ? "Loading…" : "Load more"}
+      {list.hasMore && (
+        <button className="btn ghost small load-more" onClick={list.loadMore} disabled={list.loading}>
+          {list.loading ? "Loading…" : "Load more"}
         </button>
       )}
-    </section>
+    </>
   );
 }
 
@@ -143,7 +209,6 @@ function FileCard({ spec, onApplied, states }: {
 
   return (
     <div className="admin-card">
-      <h3>{spec.title}</h3>
       <p className="muted small">{spec.description}</p>
 
       <div className="row-actions">
@@ -196,21 +261,30 @@ function FileCard({ spec, onApplied, states }: {
       </div>
       <ErrorNote error={error} />
 
-      {result && <ResultView result={result} busy={busy} onApply={() => run(false)} />}
+      {result && <ResultView result={result} busy={busy} onApply={() => run(false)}
+        onReport={file ? () => Api.admin.uploadReport(spec.kind, file, mode) : undefined} />}
     </div>
   );
 }
 
-function ResultView({ result, busy, onApply }: { result: UploadResult; busy: boolean; onApply: () => void }) {
+function ResultView({ result, busy, onApply, onReport }: {
+  result: UploadResult; busy: boolean; onApply: () => void; onReport?: () => void;
+}) {
+  const errorsTotal = result.errors_total ?? result.errors.length;
+  const changesTotal = result.changes_total ?? result.changes.length;
+  const report = onReport && (
+    <button className="link-btn small" onClick={onReport}><Icon name="download" size={14} /> Full report (.csv)</button>
+  );
   if (result.applied) {
     return <p className="notice"><Icon name="check" size={16} /> Saved. {summaryText(result.summary)}</p>;
   }
   if (result.errors.length) {
     return (
       <div className="errors">
-        <p><strong>{result.errors.length} problem{result.errors.length > 1 ? "s" : ""}: nothing was saved.</strong>
+        <p><strong>{errorsTotal} problem{errorsTotal > 1 ? "s" : ""}: nothing was saved.</strong>
           {" "}Fix these rows in the spreadsheet and check again.</p>
         <ul>{result.errors.slice(0, 50).map((e) => <li key={e}>{e}</li>)}</ul>
+        {errorsTotal > 50 && <p className="small">Showing 50 of {errorsTotal}. {report}</p>}
       </div>
     );
   }
@@ -235,7 +309,7 @@ function ResultView({ result, busy, onApply }: { result: UploadResult; busy: boo
           </tbody>
         </table>
       )}
-      {changes.length > 30 && <p className="muted small">…and {changes.length - 30} more.</p>}
+      {changesTotal > 30 && <p className="small">Showing 30 of {changesTotal} changes. {report}</p>}
       <button className="btn primary" disabled={busy || (!changes.length && !result.summary.cleared)} onClick={onApply}>
         Apply these changes
       </button>

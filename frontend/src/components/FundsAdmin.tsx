@@ -7,6 +7,20 @@ import { ErrorNote } from "./common";
 export default function FundsAdmin() {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const donationList = usePaged((cursor) => Funds.adminDonations(cursor), []);
+  // Expenses: first page from the ledger, older ones via the paged spending endpoint.
+  const [moreSpending, setMoreSpending] = useState(false);
+  const loadMoreSpending = async () => {
+    if (!ledger?.spending_next_cursor || moreSpending) return;
+    setMoreSpending(true);
+    try {
+      const p = await Funds.ledgerSpending(ledger.spending_next_cursor);
+      setLedger((l) => l && { ...l, spending: [...l.spending, ...p.items], spending_next_cursor: p.next_cursor });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setMoreSpending(false);
+    }
+  };
   const donations = donationList.items ?? [];
   const [categories, setCategories] = useState<string[]>([]);
   const [provider, setProvider] = useState("");
@@ -49,7 +63,6 @@ export default function FundsAdmin() {
 
   return (
     <div className="admin-card">
-      <h3>Funds</h3>
       <p className="muted small">
         Payments: <strong>{provider}</strong>, <strong>{mode}</strong> mode
         {mode === "demo" && " (simulated, development only)"}
@@ -79,7 +92,7 @@ export default function FundsAdmin() {
         <table className="board">
           <thead><tr><th>Expense</th><th className="num">Amount</th><th /></tr></thead>
           <tbody>
-            {ledger.spending.slice(0, 20).map((s) => (
+            {ledger.spending.map((s) => (
               <tr key={s.id} className={s.voided ? "voided" : ""}>
                 <td className="small">{s.date} · {s.description} · {s.payee}{s.voided && ` (void: ${s.void_reason})`}</td>
                 <td className="num">{inr(s.amount)}</td>
@@ -88,6 +101,11 @@ export default function FundsAdmin() {
             ))}
           </tbody>
         </table>
+      )}
+      {ledger?.spending_next_cursor && (
+        <button className="btn ghost small load-more" onClick={loadMoreSpending} disabled={moreSpending}>
+          {moreSpending ? "Loading…" : "Load more"}
+        </button>
       )}
 
       {donations.length > 0 && (

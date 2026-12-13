@@ -86,6 +86,8 @@ export interface UploadResult {
   changes: { key: string; title?: string; office?: string; fields: Record<string, [string | null, string | null]> }[];
   applied: boolean;
   dry_run: boolean;
+  errors_total?: number;
+  changes_total?: number;
 }
 
 export interface DigestPreview {
@@ -93,8 +95,12 @@ export interface DigestPreview {
   period: string;
   transport: string;
   held_for_review: Record<string, number>;
+  /** every recipient for the period; `mails` is one page of them (most complaints first) */
+  totals: { mails: number; issues: number };
+  matching: number | null;
   mails: { position_code: string; post: string; holder: string | null; office: string; to: string;
     contact_status: string; issues: number; subject: string }[];
+  next_cursor: string | null;
 }
 
 export interface MailBox {
@@ -388,6 +394,17 @@ export const Api = {
   responsible: (issueId: string) => api<Responsible>(`/api/issues/${issueId}/responsible`),
   admin: {
     files: () => api<FileSpec[]>("/api/issues/admin/directory/files"),
+    /** Every problem and change of a checked file, as a CSV download (nothing is saved). */
+    uploadReport: (kind: FileSpec["kind"], file: File, mode: "update" | "replace") => {
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      return api<Blob>(`/api/issues/admin/directory/files/${kind}/upload?mode=${mode}&dry_run=true&report=true`,
+        { method: "POST", body: fd }).then((blob) => {
+        const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: `${kind}-check-report.csv` });
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      });
+    },
     upload: (kind: FileSpec["kind"], file: File, opts: { mode: "update" | "replace"; dryRun: boolean }) => {
       const fd = new FormData();
       fd.append("file", file, file.name);
@@ -397,7 +414,12 @@ export const Api = {
     },
     imports: (cursor?: string | null) =>
       api<Page<DirectoryImport>>(`/api/issues/admin/directory/imports${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
-    digestPreview: (kind: "daily" | "monthly") => api<DigestPreview>(`/api/issues/admin/digests/preview?kind=${kind}`),
+    digestPreview: (kind: "daily" | "monthly", q = "", cursor: string | null = null) => {
+      const p = new URLSearchParams({ kind });
+      if (q) p.set("q", q);
+      if (cursor) p.set("cursor", cursor);
+      return api<DigestPreview>(`/api/issues/admin/digests/preview?${p}`);
+    },
     digestHtml: (kind: "daily" | "monthly", positionCode: string) =>
       api<Blob>(`/api/issues/admin/digests/preview/${positionCode}.html?kind=${kind}`).then((b) => b.text()),
     digestRun: (kind: "daily" | "monthly", again: boolean) =>

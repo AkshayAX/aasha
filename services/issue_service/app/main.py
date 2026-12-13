@@ -558,18 +558,23 @@ async def directory_export(kind: FileKind, state: str | None = Query(None, descr
     return _csv(await directory.export_csv(session, kind, state), f"{kind}{suffix}-{stamp}.csv")
 
 
-@admin.post("/directory/files/{kind}/upload")
+@admin.post("/directory/files/{kind}/upload", response_model=None)
 async def directory_upload(
     kind: FileKind,
     file: UploadFile = File(...),
     mode: Literal["update", "replace"] = Query("update", description="update: only rows in the file change; "
                                                "replace: posts missing from the file are cleared (contacts only)"),
     dry_run: bool = Query(True, description="validate and preview the changes without saving"),
+    report: bool = Query(False, description="with dry_run: every problem and change as a CSV, for review"),
     user: CurrentUser = Depends(require_admin),
     session: AsyncSession = Depends(db.session),
-) -> dict:
+) -> Response | dict:
     content = await file.read(directory.MAX_UPLOAD_BYTES + 1)
     opts = {"mode": mode, "demo_email": settings.directory_demo_email}
+    if dry_run and report:
+        plan = await directory.plan_upload(session, kind, content, full=True, **opts)
+        return Response(directory.plan_report_csv(plan), media_type="text/csv; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="{kind}-check-report.csv"'})
     if dry_run:
         return await directory.plan_upload(session, kind, content, **opts) | {"dry_run": True}
     result = await directory.apply_upload(session, kind, content, actor=user.nickname,
@@ -623,10 +628,25 @@ def _period_day(kind: str, period: date | None) -> date:
 
 @admin.get("/digests/preview")
 async def digests_preview(kind: DigestKind = "daily", period: date | None = None,
+                          q: str | None = Query(None, max_length=80, description="Filter by post, office or email"),
+                          cursor: str | None = Query(None, max_length=512), limit: int = Query(25, ge=1, le=100),
                           session: AsyncSession = Depends(db.session)) -> dict:
-    """Who would get which digest for a period (default: today / last month). Nothing is written or sent."""
-    return await digest.preview(session, kind, _period_day(kind, period), settings.digest_config()) | {
-        "transport": settings.mail_transport}
+    """Who would get which digest for a period (default: today / last month). Nothing is written or sent.
+
+    Totals cover every recipient; the recipients themselves come a page at a time, most complaints first."""
+    full = await digest.preview(session, kind, _period_day(kind, period), settings.digest_config())
+    mails = full.pop("mails")
+    totals = {"mails": len(mails), "issues": sum(m["issues"] for m in mails)}
+    if q:
+        needle = q.lower()
+        mails = [m for m in mails if needle in f"{m['post']} {m['office']} {m['to']}".lower()]
+    mails.sort(key=lambda m: (-m["issues"], m["position_code"]))
+    key = decode_cursor(cursor, f"digest:{kind}", ("int", "str"))
+    if key is not None:
+        mails = [m for m in mails if (-m["issues"], m["position_code"]) > (-key[0], key[1])]
+    items, next_cursor = page_of(mails, limit, f"digest:{kind}", lambda m: (m["issues"], m["position_code"]))
+    return full | {"totals": totals, "matching": len(mails) if key is None else None, "mails": items,
+                   "next_cursor": next_cursor, "transport": settings.mail_transport}
 
 
 @admin.get("/digests/preview/{position_code:path}.html")

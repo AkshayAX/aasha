@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Api, DigestPreview, MailBox } from "../api/client";
 import { ErrorNote } from "./common";
 
@@ -8,6 +8,8 @@ type Kind = "daily" | "monthly";
 export default function DigestAdmin() {
   const [kind, setKind] = useState<Kind>("daily");
   const [preview, setPreview] = useState<DigestPreview | null>(null);
+  const [q, setQ] = useState("");
+  const [query, setQuery] = useState("");
   const [html, setHtml] = useState<string | null>(null);
   const [box, setBox] = useState<MailBox | null>(null);
   const [moreBusy, setMoreBusy] = useState(false);
@@ -15,12 +17,26 @@ export default function DigestAdmin() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const refresh = useCallback(() => Api.admin.outbox().then(setBox).catch((e) => setError(e.message)), []);
+  // Polling refreshes the first page of the outbox; once older pages are loaded it stops replacing them.
+  const expanded = useRef(false);
+  const refresh = useCallback(() => {
+    if (expanded.current) return Promise.resolve();
+    return Api.admin.outbox().then(setBox).catch((e) => setError(e.message));
+  }, []);
   useEffect(() => {
     setPreview(null);
     setHtml(null);
-    Api.admin.digestPreview(kind).then(setPreview).catch((e) => setError(e.message));
-  }, [kind]);
+    Api.admin.digestPreview(kind, query).then(setPreview).catch((e) => setError(e.message));
+  }, [kind, query]);
+  const morePreview = async () => {
+    if (!preview?.next_cursor) return;
+    try {
+      const next = await Api.admin.digestPreview(kind, query, preview.next_cursor);
+      setPreview((p) => p && { ...p, mails: [...p.mails, ...next.mails], next_cursor: next.next_cursor });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
   useEffect(() => {
     refresh();
     const t = setInterval(refresh, 10000);
@@ -34,6 +50,7 @@ export default function DigestAdmin() {
       const r = await Api.admin.digestRun(kind, again);
       setNote(r.status === "queued" ? `Queued ${r.mails} mail(s). The mail worker sends them within a minute.`
         : "Already built for this period. Use “Send again” to build a fresh copy.");
+      expanded.current = false; // after an action, show the newest mails again
       refresh();
     } catch (e) {
       setError((e as Error).message);
@@ -44,12 +61,13 @@ export default function DigestAdmin() {
   const sendNow = async (positionCode?: string) => {
     setBusy(true);
     setError("");
-    setNote(positionCode ? "Sending…" : `Sending ${preview?.mails.length ?? ""} mail(s), about one per second…`);
+    setNote(positionCode ? "Sending…" : `Sending ${preview?.totals.mails ?? ""} mail(s), about one per second…`);
     try {
       const r = await Api.admin.digestSendNow(kind, positionCode);
       const failed = r.mails.filter((m) => m.status !== "sent");
       setNote(`Sent ${r.counts.sent} via ${r.transport}` +
         (failed.length ? `; ${failed.length} not sent: ${failed[0].error ?? failed[0].status}` : "."));
+      expanded.current = false; // after an action, show the newest mails again
       refresh();
     } catch (e) {
       setNote("");
@@ -62,7 +80,6 @@ export default function DigestAdmin() {
 
   return (
     <div className="admin-card">
-      <h3>Digests</h3>
       <p className="muted small">
         Daily digest: each responsible post gets its open complaints. Monthly record: senior posts get last
         month's figures. Delivery: <strong>{box?.transport ?? "…"}</strong>
@@ -77,7 +94,7 @@ export default function DigestAdmin() {
           <option value="daily">Daily digest (today)</option>
           <option value="monthly">Monthly record (last month)</option>
         </select>
-        <button className="btn primary small" disabled={busy || !preview?.mails.length} onClick={() => sendNow()}>
+        <button className="btn primary small" disabled={busy || !preview?.totals.mails} onClick={() => sendNow()}>
           Send all now
         </button>
         <button className="btn small" disabled={busy} onClick={() => run(false)}>Queue for worker</button>
@@ -89,9 +106,16 @@ export default function DigestAdmin() {
       {preview && (
         <>
           <p className="small">
-            <strong>{preview.mails.length}</strong> mail(s) for {preview.period}
+            <strong>{preview.totals.mails}</strong> mail(s), {preview.totals.issues} complaint(s) for {preview.period}
             {held.length > 0 && <> · held for review: {held.map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}</>}
           </p>
+          <form className="row-actions" onSubmit={(e) => { e.preventDefault(); setQuery(q.trim()); }}>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a post, office or email"
+                   aria-label="Find a recipient" />
+            <button className="btn ghost small">Find</button>
+            {query && <button type="button" className="link-btn small" onClick={() => { setQ(""); setQuery(""); }}>
+              clear ({preview.matching ?? 0} found)</button>}
+          </form>
           <table className="board">
             <thead><tr><th>Post</th><th>To</th><th>Complaints</th><th /></tr></thead>
             <tbody>
@@ -113,6 +137,11 @@ export default function DigestAdmin() {
               ))}
             </tbody>
           </table>
+          {preview.next_cursor && (
+            <button className="btn ghost small load-more" onClick={morePreview}>
+              Load more ({preview.mails.length} of {query ? preview.matching ?? "?" : preview.totals.mails})
+            </button>
+          )}
         </>
       )}
       {html && (
@@ -148,6 +177,7 @@ export default function DigestAdmin() {
             <button className="btn ghost small load-more" disabled={moreBusy} onClick={async () => {
               setMoreBusy(true);
               try {
+                expanded.current = true;
                 const p = await Api.admin.outboxMails(box.mails_next_cursor!);
                 setBox((b) => b && { ...b, mails: [...b.mails, ...p.items], mails_next_cursor: p.next_cursor });
               } catch (e) {

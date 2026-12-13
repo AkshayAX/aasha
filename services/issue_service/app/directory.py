@@ -605,12 +605,37 @@ def _contact_values(row: dict[str, str]) -> dict[str, Any]:
             "verified_by": row["verified_by"] or None, "notes": row["notes"] or None}
 
 
+PREVIEW_CHANGES = 100
+PREVIEW_ERRORS = 200
+
+
+def _trimmed(plan: dict[str, Any]) -> dict[str, Any]:
+    """The JSON preview carries the first rows and the totals; the full list is in the CSV report."""
+    errors, changes = plan.get("errors", []), plan.get("changes", [])
+    return plan | {"errors": errors[:PREVIEW_ERRORS], "errors_total": len(errors),
+                   "changes": changes[:PREVIEW_CHANGES], "changes_total": len(changes)}
+
+
 async def plan_upload(session: AsyncSession, kind: str, content: bytes, *, mode: str = "update",
-                      demo_email: str | None = None, today: date | None = None) -> dict[str, Any]:
-    """Validate an upload and compute what it would change. Nothing is written."""
+                      demo_email: str | None = None, today: date | None = None, full: bool = False) -> dict[str, Any]:
+    """Validate an upload and compute what it would change. Nothing is written. `full` keeps every row."""
     plan = await _plan(session, kind, content, mode=mode, demo_email=demo_email, today=today or date.today())
     plan.pop("_apply", None)
-    return plan
+    return plan if full else _trimmed(plan)
+
+
+def plan_report_csv(plan: dict[str, Any]) -> str:
+    """Every problem and every change of a checked upload, one per line, for review in a spreadsheet."""
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["type", "post", "title", "office", "field", "current", "new", "problem"])
+    for e in plan["errors"]:
+        w.writerow(["problem", "", "", "", "", "", "", e])
+    for c in plan["changes"]:
+        for name, (old, new) in (c.get("fields") or {}).items():
+            w.writerow(["change", c.get("key"), c.get("title") or "", c.get("office") or "", name,
+                        old or "", new or "", ""])
+    return out.getvalue()
 
 
 async def apply_upload(session: AsyncSession, kind: str, content: bytes, *, mode: str = "update", actor: str,
@@ -620,7 +645,7 @@ async def apply_upload(session: AsyncSession, kind: str, content: bytes, *, mode
     plan = await _plan(session, kind, content, mode=mode, demo_email=demo_email, today=today or date.today())
     apply = plan.pop("_apply", None)
     if plan["errors"]:
-        return plan
+        return _trimmed(plan)
     await apply()
     if kind == "contacts" and demo:
         plan["summary"]["placeholders"] = await fill_placeholders(session, demo_email)
@@ -629,7 +654,7 @@ async def apply_upload(session: AsyncSession, kind: str, content: bytes, *, mode
         files={filename[:200]: hashlib.sha256(content).hexdigest()[:16]}, report=plan["summary"]))
     await session.commit()
     plan["applied"] = True
-    return plan
+    return _trimmed(plan)
 
 
 async def _plan(session: AsyncSession, kind: str, content: bytes, *, mode: str, demo_email: str | None,
@@ -705,8 +730,7 @@ async def _plan_contacts(session, rows, *, mode, demo_email, today) -> dict[str,
             for k in _CONTACT_COLS:
                 setattr(p, k, "unverified" if k == "contact_status" else None)
 
-    return {"errors": errors, "summary": dict(summary), "changes": changes[:100], "applied": False,
-            "_apply": apply}
+    return {"errors": errors, "summary": dict(summary), "changes": changes, "applied": False, "_apply": apply}
 
 
 async def _plan_routing(session, rows, *, mode, demo_email, today) -> dict[str, Any]:
@@ -744,8 +768,7 @@ async def _plan_routing(session, rows, *, mode, demo_email, today) -> dict[str, 
             rule.note = row["note"] or None
             session.add(rule)
 
-    return {"errors": errors, "summary": dict(summary), "changes": changes[:100], "applied": False,
-            "_apply": apply}
+    return {"errors": errors, "summary": dict(summary), "changes": changes, "applied": False, "_apply": apply}
 
 
 async def export_csv(session: AsyncSession, kind: str, state_code: str | None = None) -> str:

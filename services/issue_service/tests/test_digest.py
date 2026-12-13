@@ -163,6 +163,28 @@ async def test_monthly_record_goes_to_joint_commissioner_and_commissioner(tmp_pa
     assert "Ward 21 Kengeri" in mails[0].html
 
 
+async def test_digest_preview_pages_recipients_with_totals(tmp_path, citizen, client, admin):  # noqa: F811
+    await setup_ward(
+        tmp_path,
+        verified("GBA-5/Z/rajarajeshwarinagar/joint_commissioner", "JC", "jc.rrnagar@example.gov.in"),
+        verified("GBA-5/commissioner", "Commissioner", "comm.west@example.gov.in"))
+    kavya = citizen("kavya")
+    await kavya.report(category="road_damage")
+    await kavya.report(category="garbage")
+    async with db.session_factory() as session:
+        await session.execute(update(Issue).values(created_at=datetime(2026, 11, 10, tzinfo=UTC)))
+        await session.commit()
+    url = "/api/issues/admin/digests/preview?kind=monthly&period=2026-11-01"
+    first = (await client.get(url + "&limit=1", headers=admin)).json()
+    assert first["totals"] == {"mails": 2, "issues": 4} and len(first["mails"]) == 1 and first["next_cursor"]
+    second = (await client.get(url + f"&limit=1&cursor={first['next_cursor']}", headers=admin)).json()
+    assert len(second["mails"]) == 1 and second["next_cursor"] is None
+    assert {first["mails"][0]["to"], second["mails"][0]["to"]} == {"jc.rrnagar@example.gov.in",
+                                                                    "comm.west@example.gov.in"}
+    found = (await client.get(url + "&q=comm.west", headers=admin)).json()
+    assert [m["to"] for m in found["mails"]] == ["comm.west@example.gov.in"] and found["totals"]["mails"] == 2
+
+
 @pytest.mark.parametrize("local_now, expected", [
     (datetime(2026, 12, 12, 7, 59), []),
     (datetime(2026, 12, 12, 8, 0), [("daily", date(2026, 12, 12)), ("monthly", date(2026, 11, 1))]),

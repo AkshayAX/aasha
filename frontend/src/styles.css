@@ -446,3 +446,36 @@ tr.voided td .small { text-decoration: none; }
 .leaflet-tooltip.cluster-count { background: transparent; border: 0; box-shadow: none; color: #fff; font-weight: 600; font-size: 0.8rem; padding: 0; }
 .leaflet-tooltip.cluster-count::before { display: none; }
 .load-more { display: block; margin: 1rem auto; }
+
+/* Admin: collapsible sections (pages/Admin.tsx AdminSection) */
+.admin-jump { display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem; margin: 0.4rem 0 0.8rem; }
+.admin-jump .chip { border: 0; background: none; padding: 0; color: var(--brand); cursor: pointer; font: inherit; font-size: 0.88rem; }
+.admin-jump .chip:hover { text-decoration: underline; text-underline-offset: 3px; }
+.admin-section { border: 1px solid var(--rule); border-radius: 6px; background: var(--surface-1); margin: 0.7rem 0; scroll-margin-top: 1rem; }
+.admin-section > summary { cursor: pointer; list-style: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2rem 0.75rem; padding: 0.8rem 1rem; }
+.admin-section > summary::-webkit-details-marker { display: none; }
+.admin-section > summary::before { content: "▸"; color: var(--text-secondary); width: 0.8rem; transition: transform 0.15s; }
+.admin-section[open] > summary::before { transform: rotate(90deg); }
+[dir="rtl"] .admin-section > summary::before { transform: scaleX(-1); }
+[dir="rtl"] .admin-section[open] > summary::before { transform: rotate(90deg); }
+.admin-section-title { font-weight: 600; }
+.admin-section-summary { color: var(--text-secondary); font-size: 0.85rem; flex-basis: 100%; padding-inline-start: 1.55rem; }
+@media (min-width: 640px) { .admin-section-summary { flex-basis: auto; padding-inline-start: 0; } }
+.admin-section-body { padding: 0 1rem 1rem; }
+.admin-section-body > .admin-card { border: 0; padding: 0; margin: 0; background: none; }
+.admin-section-body .board { margin-top: 0.4rem; }
+
+/* Header on narrow phones: the language menu shrinks (and the secondary Kannada wordmark goes) so the
+   support and points chips always fit; nothing pushes the page sideways. */
+.topbar { min-width: 0; }
+.topbar-right { min-width: 0; flex-shrink: 1; }
+.lang-select { min-width: 0; flex: 0 1 auto; text-overflow: ellipsis; }
+@media (max-width: 420px) {
+  .topbar { padding-inline: 0.75rem; gap: 0.4rem; }
+  .topbar-right { gap: 0.35rem; }
+  .lang-select { max-width: 7.5rem; }
+}
+@media (max-width: 360px) {
+  .brand-kn { display: none; }
+  .lang-select { max-width: 6rem; }
+}

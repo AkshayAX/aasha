@@ -332,6 +332,11 @@ async def test_admin_sees_formats_exports_uploads_and_history(tmp_path, client, 
     preview = (await client.post("/api/issues/admin/directory/files/contacts/upload", files=files_,
                                  headers=admin)).json()
     assert preview["dry_run"] is True and preview["summary"]["updated"] == 1 and preview["errors"] == []
+    assert preview["changes_total"] == 1 and preview["errors_total"] == 0
+    report = await client.post("/api/issues/admin/directory/files/contacts/upload?report=true", files=files_,
+                               headers=admin)
+    assert report.headers["content-type"].startswith("text/csv")
+    assert "change,GBA-5/W/21/ae_works" in report.text and "ae.w21@example.gov.in" in report.text
     applied = (await client.post("/api/issues/admin/directory/files/contacts/upload?dry_run=false",
                                  files=files_, headers=admin)).json()
     assert applied["applied"] is True
