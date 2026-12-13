@@ -1,4 +1,5 @@
 """issue-service: issues, reports, votes, photos, areas and the responsible-officer directory."""
+import asyncio
 import json
 import logging
 import uuid
@@ -14,6 +15,7 @@ from fastapi.responses import PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from aasha_common.app_factory import create_app
 from aasha_common.auth import CurrentUser, optional_user, require_admin, require_user
@@ -21,7 +23,7 @@ from aasha_common.config import BaseServiceSettings
 from aasha_common.db import Database
 from aasha_common.pagination import after, decode_cursor, page_of
 
-from . import boundaries, digest, directory, mailer, regions
+from . import boundaries, digest, directory, images, mailer, regions
 from .directory import responsible_for
 from .geo import build_geocoder, locate, ward_at
 from .models import Area, BoundaryDataset, Category, DigestRun, DirectoryImport, Issue, OutboundMail, Report, Ward
@@ -45,7 +47,7 @@ from .schemas import (
     WardOut,
 )
 from .service import IssueService, issue_out, utcnow
-from .storage import ALLOWED_TYPES, build_storage
+from .storage import build_storage
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +56,8 @@ class Settings(BaseServiceSettings):
     service_name: str = "issue-service"
     upload_dir: str = "/data/uploads"
     max_upload_mb: int = 8
+    max_image_megapixels: int = 40
+    image_workers: int = 2   # photos decoded at once per process (each can take ~100 MB while decoding)
     s3_bucket: str | None = None
     s3_region: str | None = None
     s3_endpoint_url: str | None = None
@@ -304,14 +308,32 @@ async def directory_coverage(session: AsyncSession = Depends(db.session)) -> dic
 
 
 # ---------------- photos ----------------
+_image_slots = asyncio.Semaphore(settings.image_workers)
+
+
 @router.post("/uploads")
-async def upload_photo(file: UploadFile = File(...), _: CurrentUser = Depends(require_user)) -> dict:
-    if file.content_type not in ALLOWED_TYPES:
-        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Upload a JPEG, PNG, WebP or HEIC photo")
-    data = await file.read(settings.max_upload_mb * 1024 * 1024 + 1)
-    if len(data) > settings.max_upload_mb * 1024 * 1024:
-        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"Max {settings.max_upload_mb} MB")
-    return {"url": await storage.save(data, file.content_type), "storage": storage.name}
+async def upload_photo(file: UploadFile = File(...), user: CurrentUser = Depends(require_user)) -> dict:
+    """Accept one photo. It is decoded and re-encoded server-side (see app/images.py): the stored file is a clean
+    JPEG without metadata, whatever was sent. The response's `url` is the only kind of photo URL reports accept."""
+    limit = settings.max_upload_mb * 1024 * 1024
+    data = await file.read(limit + 1)
+    if len(data) > limit:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, f"Photos can be at most {settings.max_upload_mb} MB")
+    async with _image_slots:
+        try:
+            photo = await run_in_threadpool(images.process, data, settings.max_image_megapixels * 1_000_000)
+        except images.ImageRejected as e:
+            log.info("photo rejected for %s: %s", user.nickname, e)
+            raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, str(e)) from None
+    url, thumb = await storage.save_photo(photo.digest, photo.full, photo.thumb)
+    return {"url": url, "thumb_url": thumb, "width": photo.width, "height": photo.height,
+            "bytes": len(photo.full), "storage": storage.name}
+
+
+def _check_photo(url: str | None) -> None:
+    if url and not storage.owns(url):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT,
+                            "photo_url must be a URL returned by POST /api/issues/uploads")
 
 
 # ---------------- issues ----------------
@@ -467,6 +489,7 @@ async def nearby(lat: float, lng: float, category: str | None = None, radius_m: 
 @router.post("/reports", response_model=ReportCreatedOut, status_code=201)
 async def create_report(body: ReportCreate, user: CurrentUser = Depends(require_user),
                         svc: IssueService = Depends(get_service)):
+    _check_photo(body.photo_url)
     result = await svc.create_report(user, body)
     await svc.session.commit()
     return result
@@ -489,6 +512,7 @@ async def get_issue(issue_id: uuid.UUID, user: CurrentUser | None = Depends(opti
 @router.patch("/{issue_id}", response_model=IssueOut)
 async def patch_issue(issue_id: uuid.UUID, body: IssuePatch, user: CurrentUser = Depends(require_user),
                       svc: IssueService = Depends(get_service)):
+    _check_photo(body.photo_url)
     issue = await svc.patch_issue(user, issue_id, body)
     await svc.session.commit()
     return issue_out(issue)

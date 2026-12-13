@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .directory import Responsibility, Step, responsible_for
 from .models import DigestRun, Issue, OutboundMail
+from .storage import thumb_url
 
 KINDS = ("daily", "monthly")
 MAX_ISSUES_LISTED = 25   # the mail lists this many; the CSV attachment always has all of them
@@ -148,8 +149,9 @@ def _days(since: datetime, now: datetime) -> int:
 
 
 def _photo(issue: Issue, cfg: DigestConfig, inline: list[dict[str, str]]) -> str | None:
-    """The <img src> for this complaint's photo: its URL when hosted, an inline part (cid:) in development."""
-    url = issue.photo_url
+    """The <img src> for this complaint's photo: its URL when hosted, an inline part (cid:) in development.
+    Mails use the 480 px thumbnail: a digest with a dozen photos stays a few hundred KB."""
+    url = thumb_url(issue.photo_url)
     if not url:
         return None
     if url.startswith(("https://", "http://")):

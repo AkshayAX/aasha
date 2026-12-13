@@ -17,7 +17,7 @@ async def outbox() -> list[OutboxEvent]:
 
 async def test_lifecycle_records_the_facts_in_order(citizen):
     kavya, ravi = citizen("kavya"), citizen("ravi")
-    issue = (await kavya.report(photo_url="https://example.org/p.jpg")).json()["issue"]
+    issue = (await kavya.report(photo_url="/api/issues/media/photos/ab/" + "ab" * 32 + ".jpg")).json()["issue"]
     await ravi.report()
     await kavya.vote(issue["id"], "resolved")
     await ravi.vote(issue["id"], "resolved")
