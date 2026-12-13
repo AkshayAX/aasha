@@ -361,6 +361,15 @@ const te: Catalog = {
   themeSystem: "పరికరం ప్రకారం",
   themeLight: "లేత",
   themeDark: "ముదురు",
+  scorecardImage: "స్కోర్‌కార్డ్ చిత్రం",
+  scorecardTitle: "పౌర స్కోర్‌కార్డ్",
+  scorecardPendingLabel: "పెండింగ్ ఫిర్యాదులు",
+  scorecardOver30: "30 రోజులకు పైగా పెండింగ్",
+  scorecardReopened: "తప్పుడు పరిష్కారం తర్వాత మళ్లీ తెరిచినవి",
+  scorecardFooter: "ఫిర్యాదు చేసిన పౌరులు నిర్ధారించినప్పుడే సరిచేసినట్లు లెక్కిస్తారు.",
+  scorecardAsOf: "{date} నాటికి",
+  shareImage: "చిత్రాన్ని షేర్ చేయండి",
+  downloadImage: "చిత్రాన్ని డౌన్‌లోడ్ చేయండి",
 };
 
 export default te;

@@ -361,6 +361,15 @@ const pa: Catalog = {
   themeSystem: "ਡਿਵਾਈਸ ਵਾਂਗ",
   themeLight: "ਹਲਕਾ",
   themeDark: "ਗੂੜ੍ਹਾ",
+  scorecardImage: "ਸਕੋਰਕਾਰਡ ਤਸਵੀਰ",
+  scorecardTitle: "ਨਾਗਰਿਕ ਸਕੋਰਕਾਰਡ",
+  scorecardPendingLabel: "ਬਕਾਇਆ ਸ਼ਿਕਾਇਤਾਂ",
+  scorecardOver30: "30 ਦਿਨਾਂ ਤੋਂ ਵੱਧ ਬਕਾਇਆ",
+  scorecardReopened: "ਝੂਠੇ ਹੱਲ ਤੋਂ ਬਾਅਦ ਮੁੜ ਖੋਲ੍ਹੀਆਂ",
+  scorecardFooter: "ਠੀਕ ਤਾਂ ਹੀ ਮੰਨਿਆ ਜਾਂਦਾ ਹੈ ਜਦੋਂ ਸ਼ਿਕਾਇਤ ਕਰਨ ਵਾਲੇ ਨਾਗਰਿਕ ਪੁਸ਼ਟੀ ਕਰਨ।",
+  scorecardAsOf: "{date} ਤੱਕ",
+  shareImage: "ਤਸਵੀਰ ਸਾਂਝੀ ਕਰੋ",
+  downloadImage: "ਤਸਵੀਰ ਡਾਊਨਲੋਡ ਕਰੋ",
 };
 
 export default pa;

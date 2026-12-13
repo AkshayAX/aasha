@@ -116,3 +116,14 @@ async def test_child_lists_page_through_every_region(citizen, client):
     assert one["items"][0]["open"] >= two["items"][0]["open"] and one["items"] != two["items"]
     assert len(seen) == len(set(seen)) == len(spots)
     assert (await client.get("/api/issues/regions/IN/children/wards")).status_code == 404
+
+
+async def test_region_reads_are_publicly_cacheable(citizen, client):
+    """Region data is identical for every viewer, so the gateway / a CDN may cache it (a shared ward link
+    must not turn into one database query per visitor)."""
+    assert (await citizen("cache").report()).status_code == 201
+    for url in ("/api/issues/regions/IN", "/api/issues/regions/IN/children/states",
+                "/api/issues/regions/search?q=karn"):
+        r = await client.get(url)
+        assert r.status_code == 200, url
+        assert r.headers["cache-control"].startswith("public, max-age=60"), url

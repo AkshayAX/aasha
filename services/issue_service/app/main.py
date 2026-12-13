@@ -238,10 +238,15 @@ async def ward_detail(ward_id: int, session: AsyncSession = Depends(db.session))
     )
 
 
+# Region data is public and the same for every viewer: shared caches (the gateway, a CDN) may keep it briefly.
+PUBLIC_CACHE = "public, max-age=60, stale-while-revalidate=300"
+
+
 @router.get("/regions/search")
-async def region_search(q: str = Query(min_length=2, max_length=60),
+async def region_search(response: Response, q: str = Query(min_length=2, max_length=60),
                         session: AsyncSession = Depends(db.session)) -> list[dict]:
     """Find a state, district or city / town by name."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE
     return await regions.search(session, q)
 
 
@@ -255,11 +260,11 @@ async def region_page(code: str, lang: str = Query("en", max_length=5),
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such region")
     body = await regions.page(session, region, lang)
     return Response(json.dumps(body, default=str, ensure_ascii=False), media_type="application/json",
-                    headers={"Cache-Control": "public, max-age=60"})
+                    headers={"Cache-Control": PUBLIC_CACHE})
 
 
 @router.get("/regions/{code}/children/{kind}")
-async def region_children(code: str, kind: Literal["states", "districts", "cities", "wards"],
+async def region_children(response: Response, code: str, kind: Literal["states", "districts", "cities", "wards"],
                           cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
                           session: AsyncSession = Depends(db.session)) -> dict:
     """Further pages of a region page's child list (most open complaints first)."""
@@ -269,6 +274,7 @@ async def region_children(code: str, kind: Literal["states", "districts", "citie
     if kind not in regions.CHILD_KINDS.get(region.level, []):
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"A {region.level} page has no {kind} list")
     items, next_cursor, total = await regions.child_page(session, region, kind, cursor, limit)
+    response.headers["Cache-Control"] = PUBLIC_CACHE
     return {"items": items, "next_cursor": next_cursor, "total": total}
 
 

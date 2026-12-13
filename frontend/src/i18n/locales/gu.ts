@@ -361,6 +361,15 @@ const gu: Catalog = {
   themeSystem: "ઉપકરણ મુજબ",
   themeLight: "આછો",
   themeDark: "ઘેરો",
+  scorecardImage: "સ્કોરકાર્ડ ચિત્ર",
+  scorecardTitle: "નાગરિક સ્કોરકાર્ડ",
+  scorecardPendingLabel: "બાકી ફરિયાદો",
+  scorecardOver30: "30 દિવસથી વધુ બાકી",
+  scorecardReopened: "ખોટા ઉકેલ પછી ફરી ખોલાયેલી",
+  scorecardFooter: "ફરિયાદ કરનાર નાગરિકો પુષ્ટિ કરે ત્યારે જ સુધરેલું ગણાય છે.",
+  scorecardAsOf: "{date} મુજબ",
+  shareImage: "ચિત્ર શેર કરો",
+  downloadImage: "ચિત્ર ડાઉનલોડ કરો",
 };
 
 export default gu;

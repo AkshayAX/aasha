@@ -361,6 +361,15 @@ const kn: Catalog = {
   themeSystem: "ಸಾಧನದಂತೆ",
   themeLight: "ಬೆಳಕು",
   themeDark: "ಕಪ್ಪು",
+  scorecardImage: "ಅಂಕಪಟ್ಟಿ ಚಿತ್ರ",
+  scorecardTitle: "ನಾಗರಿಕ ಅಂಕಪಟ್ಟಿ",
+  scorecardPendingLabel: "ಬಾಕಿ ಇರುವ ದೂರುಗಳು",
+  scorecardOver30: "30 ದಿನಕ್ಕಿಂತ ಹೆಚ್ಚು ಬಾಕಿ",
+  scorecardReopened: "ಸುಳ್ಳು ಪರಿಹಾರದ ನಂತರ ಮರು ತೆರೆಯಲಾಗಿದೆ",
+  scorecardFooter: "ದೂರು ನೀಡಿದ ನಾಗರಿಕರು ದೃಢಪಡಿಸಿದಾಗ ಮಾತ್ರ ಸರಿಯಾಗಿದೆ ಎಂದು ಎಣಿಸಲಾಗುತ್ತದೆ.",
+  scorecardAsOf: "{date} ರಂತೆ",
+  shareImage: "ಚಿತ್ರ ಹಂಚಿಕೊಳ್ಳಿ",
+  downloadImage: "ಚಿತ್ರ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
 };
 
 export default kn;

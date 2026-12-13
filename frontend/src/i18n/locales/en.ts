@@ -364,6 +364,15 @@ const en = {
   themeSystem: "Match device",
   themeLight: "Light",
   themeDark: "Dark",
+  scorecardImage: "Scorecard image",
+  scorecardTitle: "Civic scorecard",
+  scorecardPendingLabel: "Pending complaints",
+  scorecardOver30: "Pending over 30 days",
+  scorecardReopened: "Reopened after a false fix",
+  scorecardFooter: "Counted as fixed only when the citizens who reported it confirm.",
+  scorecardAsOf: "As of {date}",
+  shareImage: "Share image",
+  downloadImage: "Download image",
 } satisfies Record<string, string | Plural>;
 
 export default en;

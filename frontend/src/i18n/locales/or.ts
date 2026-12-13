@@ -361,6 +361,15 @@ const or: Catalog = {
   themeSystem: "ଡିଭାଇସ ଅନୁସାରେ",
   themeLight: "ହାଲୁକା",
   themeDark: "ଗାଢ଼",
+  scorecardImage: "ସ୍କୋରକାର୍ଡ ଚିତ୍ର",
+  scorecardTitle: "ନାଗରିକ ସ୍କୋରକାର୍ଡ",
+  scorecardPendingLabel: "ବାକି ଅଭିଯୋଗ",
+  scorecardOver30: "30 ଦିନରୁ ଅଧିକ ବାକି",
+  scorecardReopened: "ମିଥ୍ୟା ସମାଧାନ ପରେ ପୁଣି ଖୋଲାଯାଇଥିବା",
+  scorecardFooter: "ଅଭିଯୋଗକାରୀ ନାଗରିକ ନିଶ୍ଚିତ କଲେ ହିଁ ଠିକ ହୋଇଛି ବୋଲି ଗଣାଯାଏ।",
+  scorecardAsOf: "{date} ସୁଦ୍ଧା",
+  shareImage: "ଚିତ୍ର ସେୟାର କରନ୍ତୁ",
+  downloadImage: "ଚିତ୍ର ଡାଉନଲୋଡ କରନ୍ତୁ",
 };
 
 export default or;

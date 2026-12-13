@@ -361,6 +361,15 @@ const ta: Catalog = {
   themeSystem: "சாதனத்தைப் போல",
   themeLight: "வெளிர்",
   themeDark: "இருண்ட",
+  scorecardImage: "மதிப்பெண் அட்டை படம்",
+  scorecardTitle: "குடிமை மதிப்பெண் அட்டை",
+  scorecardPendingLabel: "நிலுவையில் உள்ள புகார்கள்",
+  scorecardOver30: "30 நாட்களுக்கு மேல் நிலுவை",
+  scorecardReopened: "தவறான தீர்வுக்குப் பின் மீண்டும் திறக்கப்பட்டவை",
+  scorecardFooter: "புகார் அளித்த குடிமக்கள் உறுதிப்படுத்தும்போது மட்டுமே சரிசெய்யப்பட்டதாகக் கணக்கிடப்படும்.",
+  scorecardAsOf: "{date} நிலவரப்படி",
+  shareImage: "படத்தைப் பகிர்",
+  downloadImage: "படத்தைப் பதிவிறக்கு",
 };
 
 export default ta;

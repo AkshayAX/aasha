@@ -361,6 +361,15 @@ const bn: Catalog = {
   themeSystem: "ডিভাইসের মতো",
   themeLight: "হালকা",
   themeDark: "গাঢ়",
+  scorecardImage: "স্কোরকার্ড ছবি",
+  scorecardTitle: "নাগরিক স্কোরকার্ড",
+  scorecardPendingLabel: "অমীমাংসিত অভিযোগ",
+  scorecardOver30: "৩০ দিনের বেশি অমীমাংসিত",
+  scorecardReopened: "ভুয়া সমাধানের পরে আবার খোলা",
+  scorecardFooter: "অভিযোগকারী নাগরিকরা নিশ্চিত করলে তবেই ঠিক হয়েছে বলে গণ্য হয়।",
+  scorecardAsOf: "{date} অনুযায়ী",
+  shareImage: "ছবি শেয়ার করুন",
+  downloadImage: "ছবি ডাউনলোড করুন",
 };
 
 export default bn;

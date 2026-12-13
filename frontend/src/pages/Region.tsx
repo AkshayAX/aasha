@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAx
 import { Api, Page, RegionChild, RegionChildKind, RegionPage, RegionRef } from "../api/client";
 import { ErrorNote, Spinner } from "../components/common";
 import { Icon } from "../components/icons";
+import { ScorecardButton } from "../components/Scorecard";
 import { MiniBar, Tile } from "../components/stats";
 import { Key } from "../i18n";
 import { useApp } from "../state/AppContext";
@@ -77,7 +78,10 @@ export default function Region() {
             </p>
           )}
         </div>
-        <button className="btn ghost small" onClick={share}><Icon name="share" size={16} /> {copied ? t("linkCopied") : t("share")}</button>
+        <div className="row-actions">
+          <ScorecardButton page={page} />
+          <button className="btn ghost small" onClick={share}><Icon name="share" size={16} /> {copied ? t("linkCopied") : t("share")}</button>
+        </div>
       </div>
 
       <div className="tiles">

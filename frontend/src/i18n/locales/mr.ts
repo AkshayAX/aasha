@@ -361,6 +361,15 @@ const mr: Catalog = {
   themeSystem: "डिव्हाइसप्रमाणे",
   themeLight: "फिकट",
   themeDark: "गडद",
+  scorecardImage: "स्कोअरकार्ड चित्र",
+  scorecardTitle: "नागरी स्कोअरकार्ड",
+  scorecardPendingLabel: "प्रलंबित तक्रारी",
+  scorecardOver30: "30 दिवसांपेक्षा जास्त प्रलंबित",
+  scorecardReopened: "खोट्या निराकरणानंतर पुन्हा उघडलेल्या",
+  scorecardFooter: "तक्रार करणाऱ्या नागरिकांनी पुष्टी केल्यावरच दुरुस्त मानले जाते.",
+  scorecardAsOf: "{date} पर्यंत",
+  shareImage: "चित्र शेअर करा",
+  downloadImage: "चित्र डाउनलोड करा",
 };
 
 export default mr;

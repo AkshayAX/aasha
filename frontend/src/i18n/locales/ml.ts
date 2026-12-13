@@ -361,6 +361,15 @@ const ml: Catalog = {
   themeSystem: "ഉപകരണം പോലെ",
   themeLight: "ലൈറ്റ്",
   themeDark: "ഡാർക്ക്",
+  scorecardImage: "സ്കോർകാർഡ് ചിത്രം",
+  scorecardTitle: "പൗര സ്കോർകാർഡ്",
+  scorecardPendingLabel: "തീർപ്പാകാത്ത പരാതികൾ",
+  scorecardOver30: "30 ദിവസത്തിലേറെയായി തീർപ്പാകാത്തവ",
+  scorecardReopened: "തെറ്റായ പരിഹാരത്തിന് ശേഷം വീണ്ടും തുറന്നവ",
+  scorecardFooter: "പരാതി നൽകിയ പൗരന്മാർ സ്ഥിരീകരിക്കുമ്പോൾ മാത്രമേ ശരിയായതായി കണക്കാക്കൂ.",
+  scorecardAsOf: "{date} പ്രകാരം",
+  shareImage: "ചിത്രം പങ്കിടുക",
+  downloadImage: "ചിത്രം ഡൗൺലോഡ് ചെയ്യുക",
 };
 
 export default ml;

@@ -361,6 +361,15 @@ const hi: Catalog = {
   themeSystem: "डिवाइस के अनुसार",
   themeLight: "हल्का",
   themeDark: "गहरा",
+  scorecardImage: "स्कोरकार्ड चित्र",
+  scorecardTitle: "नागरिक स्कोरकार्ड",
+  scorecardPendingLabel: "लंबित शिकायतें",
+  scorecardOver30: "30 दिन से अधिक लंबित",
+  scorecardReopened: "झूठे समाधान के बाद दोबारा खोली गईं",
+  scorecardFooter: "ठीक तभी माना जाता है जब शिकायत करने वाले नागरिक पुष्टि करें।",
+  scorecardAsOf: "{date} तक",
+  shareImage: "चित्र शेयर करें",
+  downloadImage: "चित्र डाउनलोड करें",
 };
 
 export default hi;

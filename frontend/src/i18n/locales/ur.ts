@@ -361,6 +361,15 @@ const ur: Catalog = {
   themeSystem: "ڈیوائس کے مطابق",
   themeLight: "ہلکا",
   themeDark: "گہرا",
+  scorecardImage: "اسکور کارڈ تصویر",
+  scorecardTitle: "شہری اسکور کارڈ",
+  scorecardPendingLabel: "زیر التوا شکایات",
+  scorecardOver30: "30 دن سے زیادہ زیر التوا",
+  scorecardReopened: "جھوٹے حل کے بعد دوبارہ کھولی گئیں",
+  scorecardFooter: "ٹھیک تبھی شمار ہوتا ہے جب شکایت کرنے والے شہری تصدیق کریں۔",
+  scorecardAsOf: "{date} تک",
+  shareImage: "تصویر شیئر کریں",
+  downloadImage: "تصویر ڈاؤن لوڈ کریں",
 };
 
 export default ur;
