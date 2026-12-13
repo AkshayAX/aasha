@@ -31,7 +31,8 @@ async def test_demo_donation_appears_in_the_public_ledger(client):
     assert receipt["org"]["tax_deductible"] is False     # no 80G until an entity is registered
 
     ledger = (await client.get("/api/funds/ledger")).json()
-    assert ledger["totals"] == {"received": 500, "spent": 0, "balance": 500, "donations": 1, "donors": 1}
+    assert ledger["totals"] == {"received": 500, "spent": 0, "balance": 500, "donations": 1, "donors": 1,
+                                "expenses": 0}
     assert ledger["donations"][0]["name"] == "Kavya Rao"
     assert "example.org" not in json.dumps(ledger)     # donor emails are never public
 
@@ -199,7 +200,7 @@ async def test_spending_is_admin_only_append_only_and_public(client, admin, citi
 async def test_admins_see_donor_details(client, admin):
     order = await donate(client)
     await client.post(f"/api/funds/donations/{order['donation_id']}/demo-pay")
-    rows = (await client.get("/api/funds/admin/donations", headers=admin)).json()
+    rows = (await client.get("/api/funds/admin/donations", headers=admin)).json()["items"]
     assert rows[0]["email"] == "kavya@example.org" and rows[0]["status"] == "paid"
 
 
@@ -238,5 +239,31 @@ async def test_demo_test_and_live_money_never_share_a_ledger(client, admin, monk
     monkeypatch.setattr(main, "provider", live)
     ledger = (await client.get("/api/funds/ledger")).json()
     assert ledger["mode"] == "live" and ledger["totals"] == {
-        "received": 0, "spent": 0, "balance": 0, "donations": 0, "donors": 0}
+        "received": 0, "spent": 0, "balance": 0, "donations": 0, "donors": 0, "expenses": 0}
     assert ledger["spending"] == [] and "Pretend" not in (await client.get("/api/funds/ledger.csv")).text
+
+
+async def test_ledger_entries_page_by_cursor_and_totals_cover_everything(client, admin):
+    for amount in range(100, 2600, 100):  # 25 paid donations: more than the ledger's first page
+        order = await donate(client, amount_rupees=amount)
+        await client.post(f"/api/funds/donations/{order['donation_id']}/demo-pay")
+    ledger = (await client.get("/api/funds/ledger")).json()
+    assert ledger["totals"]["donations"] == 25 and ledger["totals"]["received"] == sum(range(100, 2600, 100))
+    assert ledger["totals"]["donors"] == 1  # same email, any case
+    assert len(ledger["donations"]) == 20 and ledger["donations_next_cursor"]
+    receipts = [d["receipt_number"] for d in ledger["donations"]]
+    cursor = ledger["donations_next_cursor"]
+    while cursor:
+        page = (await client.get("/api/funds/ledger/donations", params={"cursor": cursor, "limit": 2})).json()
+        receipts += [d["receipt_number"] for d in page["items"]]
+        cursor = page["next_cursor"]
+    assert len(receipts) == len(set(receipts)) == 25
+
+    first = (await client.get("/api/funds/admin/donations", params={"limit": 10}, headers=admin)).json()
+    second = (await client.get("/api/funds/admin/donations", params={"limit": 10, "cursor": first["next_cursor"]},
+                               headers=admin)).json()
+    assert not {d["id"] for d in first["items"]} & {d["id"] for d in second["items"]}
+    assert (await client.get("/api/funds/ledger/donations", params={"cursor": "junk"})).status_code == 400
+
+    csv_text = (await client.get("/api/funds/ledger.csv")).text  # streamed
+    assert csv_text.count("\n") == 26  # header + 25 donations

@@ -23,8 +23,8 @@ from datetime import UTC, date, datetime
 from functools import lru_cache
 from typing import Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import PlainTextResponse
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -34,6 +34,7 @@ from aasha_common.app_factory import create_app
 from aasha_common.auth import CurrentUser, optional_user, require_admin
 from aasha_common.config import BaseServiceSettings
 from aasha_common.db import Database
+from aasha_common.pagination import after, decode_cursor, page_of
 
 from .models import Donation, SpendingEntry, WebhookEvent
 from .providers import Demo, PaymentInfo, Provider, ProviderError, Razorpay, payment_from_entity
@@ -299,73 +300,147 @@ async def razorpay_webhook(request: Request, session: AsyncSession = Depends(db.
     return {"status": "ok"}
 
 
+LEDGER_PAGE = 20
+
+
+def _donation_row(d: Donation) -> dict:
+    return {"receipt_number": d.receipt_number, "date": d.paid_at.date(), "amount": rupees(d.amount_paise),
+            "name": d.donor_name if d.show_name else None}
+
+
+def _spending_row(s: SpendingEntry) -> dict:
+    return {"id": s.id, "date": s.spent_on, "category": s.category, "description": s.description,
+            "payee": s.payee, "amount": rupees(s.amount_paise), "proof_url": s.proof_url,
+            "voided": s.voided_at is not None, "void_reason": s.void_reason}
+
+
+async def _donations_page(session: AsyncSession, cursor: str | None, limit: int) -> tuple[list[dict], str | None]:
+    key = decode_cursor(cursor, "donations", ("datetime", "uuid"))
+    stmt = select(Donation).where(Donation.status == "paid", Donation.mode == provider.mode)
+    if key is not None:
+        stmt = stmt.where(after((Donation.paid_at, Donation.id), key))
+    rows = (await session.scalars(stmt.order_by(Donation.paid_at.desc(), Donation.id.desc()).limit(limit + 1))).all()
+    items, nxt = page_of(rows, limit, "donations", lambda d: (d.paid_at, d.id))
+    return [_donation_row(d) for d in items], nxt
+
+
+async def _spending_page(session: AsyncSession, cursor: str | None, limit: int) -> tuple[list[dict], str | None]:
+    key = decode_cursor(cursor, "spending", ("date", "int"))
+    stmt = select(SpendingEntry).where(SpendingEntry.mode == provider.mode)
+    if key is not None:
+        stmt = stmt.where(after((SpendingEntry.spent_on, SpendingEntry.id), key))
+    rows = (await session.scalars(stmt.order_by(SpendingEntry.spent_on.desc(), SpendingEntry.id.desc())
+                                  .limit(limit + 1))).all()
+    items, nxt = page_of(rows, limit, "spending", lambda e: (e.spent_on, e.id))
+    return [_spending_row(e) for e in items], nxt
+
+
 async def _ledger(session: AsyncSession) -> dict:
-    paid = list(await session.scalars(select(Donation).where(Donation.status == "paid", Donation.mode == provider.mode)
-                                      .order_by(Donation.paid_at.desc())))
-    spending = list(await session.scalars(select(SpendingEntry).where(SpendingEntry.mode == provider.mode)
-                                          .order_by(SpendingEntry.spent_on.desc(), SpendingEntry.id.desc())))
-    live = [s for s in spending if s.voided_at is None]
+    """Totals and monthly sums are computed in SQL; the entries themselves come a page at a time."""
+    paid = (Donation.status == "paid") & (Donation.mode == provider.mode)
+    live = (SpendingEntry.mode == provider.mode) & SpendingEntry.voided_at.is_(None)
+    received, donations, donors = (await session.execute(
+        select(func.coalesce(func.sum(Donation.amount_paise), 0), func.count(),
+               func.count(func.distinct(func.lower(Donation.donor_email)))).where(paid))).one()
+    spent, expenses = (await session.execute(
+        select(func.coalesce(func.sum(SpendingEntry.amount_paise), 0), func.count()).where(live))).one()
+    d_month = func.to_char(Donation.paid_at, "YYYY-MM")
+    s_month = func.to_char(SpendingEntry.spent_on, "YYYY-MM")
     months: dict[str, dict[str, int]] = defaultdict(lambda: {"received": 0, "spent": 0, "donations": 0})
-    for d in paid:
-        m = months[d.paid_at.strftime("%Y-%m")]
-        m["received"] += d.amount_paise
-        m["donations"] += 1
-    for s in live:
-        months[s.spent_on.strftime("%Y-%m")]["spent"] += s.amount_paise
-    received, spent = sum(d.amount_paise for d in paid), sum(s.amount_paise for s in live)
-    by_category: dict[str, int] = defaultdict(int)
-    for s in live:
-        by_category[s.category] += s.amount_paise
+    for m, total, n in (await session.execute(
+            select(d_month, func.sum(Donation.amount_paise), func.count()).where(paid).group_by(d_month))).all():
+        months[m]["received"], months[m]["donations"] = total, n
+    for m, total in (await session.execute(
+            select(s_month, func.sum(SpendingEntry.amount_paise)).where(live).group_by(s_month))).all():
+        months[m]["spent"] = total
+    by_category = (await session.execute(
+        select(SpendingEntry.category, func.sum(SpendingEntry.amount_paise)).where(live)
+        .group_by(SpendingEntry.category).order_by(func.sum(SpendingEntry.amount_paise).desc()))).all()
+    donation_items, donations_next = await _donations_page(session, None, LEDGER_PAGE)
+    spending_items, spending_next = await _spending_page(session, None, LEDGER_PAGE)
     return {
         "currency": "INR",
         "totals": {"received": rupees(received), "spent": rupees(spent), "balance": rupees(received - spent),
-                   "donations": len(paid), "donors": len({d.donor_email for d in paid})},
+                   "donations": donations, "donors": donors, "expenses": expenses},
         "months": [{"month": k, "received": rupees(v["received"]), "spent": rupees(v["spent"]),
                     "donations": v["donations"]} for k, v in sorted(months.items(), reverse=True)],
-        "spent_by_category": [{"category": k, "amount": rupees(v)}
-                              for k, v in sorted(by_category.items(), key=lambda kv: -kv[1])],
-        "donations": [{"receipt_number": d.receipt_number, "date": d.paid_at.date(), "amount": rupees(d.amount_paise),
-                       "name": d.donor_name if d.show_name else None} for d in paid[:100]],
-        "spending": [{"id": s.id, "date": s.spent_on, "category": s.category, "description": s.description,
-                      "payee": s.payee, "amount": rupees(s.amount_paise), "proof_url": s.proof_url,
-                      "voided": s.voided_at is not None, "void_reason": s.void_reason} for s in spending],
+        "spent_by_category": [{"category": c, "amount": rupees(v)} for c, v in by_category],
+        "donations": donation_items, "donations_next_cursor": donations_next,
+        "spending": spending_items, "spending_next_cursor": spending_next,
         "mode": provider.mode, "updated_at": datetime.now(UTC), **org_out(),
     }
 
 
 @router.get("/ledger")
 async def ledger(session: AsyncSession = Depends(db.session)) -> dict:
-    """The public ledger: every rupee received and spent."""
+    """The public ledger: totals, months and the newest entries (older ones via the paged endpoints)."""
     return await _ledger(session)
 
 
+@router.get("/ledger/donations")
+async def ledger_donations(cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
+                           session: AsyncSession = Depends(db.session)) -> dict:
+    items, nxt = await _donations_page(session, cursor, limit)
+    return {"items": items, "next_cursor": nxt}
+
+
+@router.get("/ledger/spending")
+async def ledger_spending(cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
+                          session: AsyncSession = Depends(db.session)) -> dict:
+    items, nxt = await _spending_page(session, cursor, limit)
+    return {"items": items, "next_cursor": nxt}
+
+
+def _csv_line(row: list) -> str:
+    buf = io.StringIO()
+    csv.writer(buf).writerow(row)
+    return buf.getvalue()
+
+
+async def _ledger_csv_rows() -> AsyncIterator[str]:
+    """Streams the whole ledger from server-side cursors: memory stays flat however long it grows. The
+    session is opened here, not via Depends, because it must outlive the endpoint while the body streams."""
+    yield _csv_line(["date", "type", "reference", "description", "party", "amount_inr", "status"])
+    async with db.session_factory() as session:
+        donations = await session.stream_scalars(
+            select(Donation).where(Donation.status.in_(["paid", "refunded"]), Donation.mode == provider.mode)
+            .order_by(Donation.paid_at, Donation.id).execution_options(yield_per=500))
+        async for d in donations:
+            yield _csv_line([(d.paid_at or d.created_at).date(), "donation", d.receipt_number, "Donation",
+                             d.donor_name if d.show_name else "Anonymous", f"{rupees(d.amount_paise):.2f}",
+                             d.status])
+        spending = await session.stream_scalars(
+            select(SpendingEntry).where(SpendingEntry.mode == provider.mode)
+            .order_by(SpendingEntry.spent_on, SpendingEntry.id).execution_options(yield_per=500))
+        async for e in spending:
+            yield _csv_line([e.spent_on, "expense", f"AASHA-E-{e.id:06d}", f"{e.category}: {e.description}",
+                             e.payee, f"-{rupees(e.amount_paise):.2f}",
+                             "voided: " + (e.void_reason or "") if e.voided_at else "ok"])
+
+
 @router.get("/ledger.csv")
-async def ledger_csv(session: AsyncSession = Depends(db.session)) -> PlainTextResponse:
-    out = io.StringIO()
-    w = csv.writer(out)
-    w.writerow(["date", "type", "reference", "description", "party", "amount_inr", "status"])
-    for d in await session.scalars(select(Donation).where(Donation.status.in_(["paid", "refunded"]),
-                                                          Donation.mode == provider.mode)
-                                   .order_by(Donation.paid_at, Donation.created_at)):
-        w.writerow([(d.paid_at or d.created_at).date(), "donation", d.receipt_number, "Donation",
-                    d.donor_name if d.show_name else "Anonymous", f"{rupees(d.amount_paise):.2f}", d.status])
-    for s in await session.scalars(select(SpendingEntry).where(SpendingEntry.mode == provider.mode)
-                                   .order_by(SpendingEntry.spent_on, SpendingEntry.id)):
-        w.writerow([s.spent_on, "expense", f"AASHA-E-{s.id:06d}", f"{s.category}: {s.description}", s.payee,
-                    f"-{rupees(s.amount_paise):.2f}", "voided: " + (s.void_reason or "") if s.voided_at else "ok"])
-    return PlainTextResponse(out.getvalue(), media_type="text/csv; charset=utf-8",
+async def ledger_csv() -> StreamingResponse:
+    return StreamingResponse(_ledger_csv_rows(), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": 'attachment; filename="aasha-ledger.csv"'})
 
 
 # --------------------------------------------------------------------------- admin
 @admin.get("/donations")
-async def admin_donations(session: AsyncSession = Depends(db.session)) -> list[dict]:
-    rows = await session.scalars(select(Donation).order_by(Donation.created_at.desc()).limit(200))
-    return [{"id": d.id, "receipt_number": d.receipt_number, "created_at": d.created_at, "paid_at": d.paid_at,
-             "amount": rupees(d.amount_paise), "status": d.status, "name": d.donor_name, "email": d.donor_email,
-             "show_name": d.show_name, "provider": d.provider, "mode": d.mode, "payment_id": d.payment_id,
-             "method": d.method,
-             "failure_reason": d.failure_reason} for d in rows]
+async def admin_donations(cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
+                          session: AsyncSession = Depends(db.session)) -> dict:
+    """Every donation attempt, newest first (includes unpaid and failed ones), a page at a time."""
+    key = decode_cursor(cursor, "admin-donations", ("datetime", "uuid"))
+    stmt = select(Donation)
+    if key is not None:
+        stmt = stmt.where(after((Donation.created_at, Donation.id), key))
+    rows = (await session.scalars(stmt.order_by(Donation.created_at.desc(), Donation.id.desc())
+                                  .limit(limit + 1))).all()
+    page, nxt = page_of(rows, limit, "admin-donations", lambda d: (d.created_at, d.id))
+    return {"next_cursor": nxt, "items": [
+        {"id": d.id, "receipt_number": d.receipt_number, "created_at": d.created_at, "paid_at": d.paid_at,
+         "amount": rupees(d.amount_paise), "status": d.status, "name": d.donor_name, "email": d.donor_email,
+         "show_name": d.show_name, "provider": d.provider, "mode": d.mode, "payment_id": d.payment_id,
+         "method": d.method, "failure_reason": d.failure_reason} for d in page]}
 
 
 @admin.post("/spending", status_code=status.HTTP_201_CREATED)

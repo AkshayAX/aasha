@@ -3,7 +3,7 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { Layout, Spinner } from "./components/common";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import Assistant from "./pages/Assistant";
-import { AppProvider } from "./state/AppContext";
+import { AppProvider, useApp } from "./state/AppContext";
 
 // Heavier screens (charts, maps) load on demand to keep the voice screen fast on low-end phones.
 const MyIssues = lazy(() => import("./pages/MyIssues"));
@@ -16,6 +16,11 @@ const Explore = lazy(() => import("./pages/Explore"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Profile = lazy(() => import("./pages/Profile"));
 const Login = lazy(() => import("./pages/Login"));
+
+function NotFound() {
+  const { t } = useApp();
+  return <p className="muted">{t("pageNotFound")}</p>;
+}
 
 export default function App() {
   return (
@@ -37,7 +42,7 @@ export default function App() {
               <Route path="transparency" element={<Transparency />} />
               <Route path="regions" element={<Region />} />
               <Route path="regions/:code" element={<Region />} />
-              <Route path="*" element={<p className="muted">Page not found.</p>} />
+              <Route path="*" element={<NotFound />} />
             </Route>
           </Routes>
         </Suspense>

@@ -1,6 +1,7 @@
 """agent-service: voice assistant (LLM tool-calling agent with an offline rule-engine fallback)
 + pluggable speech providers."""
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -14,9 +15,10 @@ from aasha_common.languages import as_dicts, validate_language
 
 from .agent.memory import Memory
 from .agent.runner import AgentRunner, TurnRequest
+from .audio import AudioError, wav_seconds
 from .clients import IssueClient, ServiceError, close_pool, http_pool
 from .providers.chat import build_chat_model
-from .providers.speech import ProviderError, SpeechRegistry
+from .providers.speech import ProviderError, SpeechRegistry, close_speech_client
 from .rules import build_rules_graph
 from .settings import get_settings
 
@@ -38,6 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
     await memory.close()
     await close_pool()
+    await close_speech_client()
 
 
 async def issue_service_ready() -> None:
@@ -99,7 +102,7 @@ async def config(runner: AgentRunner = Depends(get_runner)) -> dict:
         "llm": {"provider": chat.provider if chat else "none", "model": chat.model if chat else None,
                 "available": runner.llm_ready, "memory": memory.kind,
                 "last_error": breaker.last_error},
-        "stt": {"default": speech.default("stt"), "options": speech.options("stt")},
+        "stt": {"default": speech.default("stt"), "options": speech.options("stt"), "server": speech.stt_server()},
         "tts": {"default": speech.default("tts"), "options": speech.options("tts")},
         "languages": as_dicts(),
     }
@@ -118,23 +121,48 @@ async def turn(body: TurnIn, user: CurrentUser | None = Depends(optional_user),
     return TurnOut(**out)
 
 
+# Upload cap: 60 s of 16 kHz mono 16-bit PCM is ~1.9 MB; 4 MB leaves room for 48 kHz from other clients.
+STT_MAX_BYTES = 4 * 1024 * 1024
+STT_MIN_SECONDS = 0.3
+
+
 @router.post("/stt")
 async def stt(audio: UploadFile = File(...), language: str = Form("en"), provider: str | None = Form(None)) -> dict:
     try:
         language = validate_language(language)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    name = provider or speech.default("stt")
-    engine = speech.stt.get(name)
-    if engine is None:
-        raise HTTPException(400, f"Server speech-to-text '{name}' is not configured (key not set). "
-                                 "Use the browser option or add the provider key.")
-    data = await audio.read(15 * 1024 * 1024)
+    requested = None if provider in (None, "", "auto") else provider
+    if requested == "browser" or (requested and requested not in speech.stt):
+        raise HTTPException(400, f"Server speech-to-text '{requested}' is not configured. "
+                                 "Use the browser engine or add the provider key.")
+    chain = speech.stt_chain(requested)
+    if not chain:
+        raise HTTPException(400, "No server speech-to-text engine is configured; use the browser engine.")
+
+    data = await audio.read(STT_MAX_BYTES + 1)
+    if len(data) > STT_MAX_BYTES:
+        raise HTTPException(413, "Recording is too large")
     try:
-        text = await engine.transcribe(data, audio.content_type or "audio/wav", language)
-    except ProviderError as exc:
-        raise HTTPException(502, f"{name} transcription failed: {exc}") from exc
-    return {"text": text, "provider": name}
+        seconds = wav_seconds(data)
+    except AudioError as exc:
+        raise HTTPException(415, str(exc)) from exc
+    if seconds < STT_MIN_SECONDS:
+        raise HTTPException(422, "Recording is too short")
+    if seconds > settings.stt_max_seconds + 1:
+        raise HTTPException(413, f"Recording is longer than {settings.stt_max_seconds:.0f} seconds")
+
+    for name in chain:
+        started = time.perf_counter()
+        try:
+            text = await speech.stt[name].transcribe(data, "audio/wav", language)
+        except ProviderError as exc:
+            log.warning("stt failed provider=%s language=%s seconds=%.1f error=%s", name, language, seconds, exc)
+            continue
+        log.info("stt ok provider=%s language=%s seconds=%.1f latency_ms=%d fallback=%s",
+                 name, language, seconds, (time.perf_counter() - started) * 1000, name != chain[0])
+        return {"text": text, "provider": name}
+    raise HTTPException(502, "Speech-to-text failed on every configured engine, please retry")
 
 
 @router.post("/tts")

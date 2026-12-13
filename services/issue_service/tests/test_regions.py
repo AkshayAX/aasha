@@ -42,12 +42,14 @@ async def test_a_complaint_rolls_up_through_every_level(citizen, client, tmp_pat
     assert ward["months"][-1] == {"month": ward["months"][-1]["month"], "reported": 2, "resolved": 1}
 
     india = await page(client, "IN")
-    assert [(s["code"], s["name"], s["open"]) for s in india["children"]["states"]] == [("IN-29", "Karnataka", 1)]
+    states = india["children"]["states"]
+    assert [(s["code"], s["name"], s["open"]) for s in states["items"]] == [("IN-29", "Karnataka", 1)]
+    assert states["total"] == 1 and states["next_cursor"] is None
     state = await page(client, "IN-29")
-    assert [d["name"] for d in state["children"]["districts"]] == ["Bengaluru Urban"]
-    assert [c["code"] for c in state["children"]["cities"]] == ["GBA-5"]
+    assert [d["name"] for d in state["children"]["districts"]["items"]] == ["Bengaluru Urban"]
+    assert [c["code"] for c in state["children"]["cities"]["items"]] == ["GBA-5"]
     city = await page(client, "GBA-5")
-    assert [w["code"] for w in city["children"]["wards"]] == [ward_code]
+    assert [w["code"] for w in city["children"]["wards"]["items"]] == [ward_code]
     assert city["office"]["name"] == "Bengaluru West City Corporation"
 
 
@@ -61,12 +63,12 @@ async def test_towns_elsewhere_and_rural_places_have_pages(citizen, client, tmp_
     rural = (await citizen("ravi").report(lat=bihar.lat, lng=bihar.lng)).json()["issue"]
 
     assert (await page(client, "ULB-802814"))["totals"]["open"] == 1
-    assert (await page(client, "IN-27"))["children"]["cities"][0]["name"] == "Pune Municipal Corporation"
+    assert (await page(client, "IN-27"))["children"]["cities"]["items"][0]["name"] == "Pune Municipal Corporation"
     detail = (await client.get(f"/api/issues/{rural['id']}")).json()
     assert [r["level"] for r in detail["regions"]] == ["state", "district"]
     assert detail["regions"][1]["name"] == bihar.district
     district = await page(client, detail["regions"][1]["code"])
-    assert district["totals"]["open"] == 1 and district["children"]["cities"] == []
+    assert district["totals"]["open"] == 1 and district["children"]["cities"]["items"] == []
 
 
 async def test_regions_are_recomputed_when_wards_arrive(citizen, client, tmp_path):
@@ -91,3 +93,26 @@ async def test_search_and_unknown_codes(citizen, client, tmp_path):
     assert (await client.get("/api/issues/regions/search?q=karna")).json()[0]["code"] == "IN-29"
     for code in ("IN-99", "W-999999", "NOPE", "ULB-0"):
         assert (await client.get(f"/api/issues/regions/{code}")).status_code == 404
+
+
+async def test_child_lists_page_through_every_region(citizen, client):
+    async with db.session_factory() as session:
+        spots = (await session.execute(regions.text(
+            "SELECT DISTINCT ON (state) state, lat, lng FROM areas ORDER BY state, id LIMIT 4"))).all()
+    for i, spot in enumerate(spots):
+        for n in range(i + 1):  # different open counts, so the ranking is deterministic
+            assert (await citizen(f"s{i}{n}").report(lat=spot.lat + n * 0.01, lng=spot.lng)).status_code == 201
+    first = (await page(client, "IN"))["children"]["states"]
+    assert first["total"] == len(spots)
+    seen = [s["code"] for s in first["items"]]
+    cursor = first["next_cursor"]
+    while cursor:  # (the region page embeds 50; page the rest 1 at a time to exercise the cursor)
+        more = (await client.get("/api/issues/regions/IN/children/states", params={"cursor": cursor})).json()
+        seen += [s["code"] for s in more["items"]]
+        cursor = more["next_cursor"]
+    one = (await client.get("/api/issues/regions/IN/children/states", params={"limit": 1})).json()
+    two = (await client.get("/api/issues/regions/IN/children/states",
+                            params={"limit": 1, "cursor": one["next_cursor"]})).json()
+    assert one["items"][0]["open"] >= two["items"][0]["open"] and one["items"] != two["items"]
+    assert len(seen) == len(set(seen)) == len(spots)
+    assert (await client.get("/api/issues/regions/IN/children/wards")).status_code == 404

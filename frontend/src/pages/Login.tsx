@@ -6,7 +6,7 @@ import { Icon } from "../components/icons";
 import { useApp } from "../state/AppContext";
 
 export default function Login() {
-  const { t, lang, setLang, setSession, languages, tx } = useApp();
+  const { t, lang, setLang, setSession, languages } = useApp();
   const [language, setLanguage] = useState(lang);
   const nav = useNavigate();
   const [mode, setMode] = useState<"login" | "register">("login");
@@ -104,35 +104,31 @@ export default function Login() {
                 </select>
               </label>
               <p className="muted small">
-                {tx({
-                  en: "Your phone and name stay private. Only your nickname is shown publicly. You can change your language any time.",
-                  kn: "ನಿಮ್ಮ ಫೋನ್ ಮತ್ತು ಹೆಸರು ಖಾಸಗಿ. ಸಾರ್ವಜನಿಕವಾಗಿ ಅಡ್ಡಹೆಸರು ಮಾತ್ರ ಕಾಣುತ್ತದೆ. ಭಾಷೆಯನ್ನು ಯಾವಾಗ ಬೇಕಾದರೂ ಬದಲಾಯಿಸಬಹುದು.",
-                  hi: "आपका फ़ोन और नाम निजी रहेगा। सार्वजनिक रूप से केवल उपनाम दिखेगा। भाषा कभी भी बदल सकते हैं।",
-                })}
+                {t("privacyNote")}
               </p>
             </>
           )}
           <button className="btn primary" disabled={busy || phone.length !== 10}>{t("sendOtp")}</button>
           {mode === "login" && demo.numbers.length > 0 && (
-            <p className="muted small">Demo accounts: {demo.numbers[0]} – {demo.numbers[demo.numbers.length - 1]} (code {demo.code})</p>
+            <p className="muted small">{t("demoAccounts", { first: demo.numbers[0], last: demo.numbers[demo.numbers.length - 1], code: demo.code ?? "" })}</p>
           )}
         </form>
       ) : (
         <form onSubmit={verify} className="stack">
           <p className="muted small">
             {sent!.provider === "sns"
-              ? <>We sent a 6-digit code by SMS to <strong>{sent!.masked_phone}</strong>. It expires in {Math.round(sent!.expires_in / 60)} minutes.</>
-              : <>Code for <strong>{sent!.masked_phone}</strong> ready. No SMS is sent for this number.</>}
+              ? t("smsSent", { phone: sent!.masked_phone, minutes: Math.round(sent!.expires_in / 60) })
+              : t("codeReadyNoSms", { phone: sent!.masked_phone })}
           </p>
           <label>
             {t("otp")}
             <input inputMode="numeric" autoComplete="one-time-code" required maxLength={6} pattern="\d{6}" value={code}
                    onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} autoFocus />
           </label>
-          {sent!.demo_code && <p className="hint">Demo account. Your code is <strong className="mono">{sent!.demo_code}</strong></p>}
+          {sent!.demo_code && <p className="hint">{t("demoCode", { code: sent!.demo_code })}</p>}
           <button className="btn primary" disabled={busy || code.length !== 6}>{t("verify")}</button>
           <button type="button" className="btn ghost small" disabled={busy || wait > 0} onClick={sendCode}>
-            {wait > 0 ? `Resend code in ${wait}s` : "Resend code"}
+            {wait > 0 ? t("resendIn", { seconds: wait }) : t("resend")}
           </button>
           <button type="button" className="btn ghost" onClick={() => setOtpSent(false)}><Icon name="back" size={18} /> {t("changeNumber")}</button>
         </form>

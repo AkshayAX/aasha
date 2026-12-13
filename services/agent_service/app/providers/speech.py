@@ -28,9 +28,29 @@ class ProviderError(RuntimeError):
     pass
 
 
+# One pooled client for every speech vendor (connection reuse matters: each turn is a fresh request).
+_client: httpx.AsyncClient | None = None
+
+
+def _http() -> httpx.AsyncClient:
+    global _client
+    if _client is None:
+        _client = httpx.AsyncClient(limits=httpx.Limits(max_connections=50, max_keepalive_connections=20))
+    return _client
+
+
+async def close_speech_client() -> None:
+    global _client
+    if _client is not None:
+        await _client.aclose()
+        _client = None
+
+
 async def _post(url: str, *, timeout_s: float = 45, **kwargs) -> dict:
-    async with httpx.AsyncClient(timeout=timeout_s) as c:
-        r = await c.post(url, **kwargs)
+    try:
+        r = await _http().post(url, timeout=timeout_s, **kwargs)
+    except httpx.HTTPError as exc:
+        raise ProviderError(f"{type(exc).__name__}: {exc}") from exc
     if r.status_code >= 400:
         raise ProviderError(f"{r.status_code}: {r.text[:200]}")
     return r.json()
@@ -39,6 +59,8 @@ async def _post(url: str, *, timeout_s: float = 45, **kwargs) -> dict:
 # ------------------------------------------------------------------ STT
 class STTProvider(ABC):
     name: str
+
+    timeout_s: float = 20
 
     @abstractmethod
     async def transcribe(self, audio: bytes, mime: str, language: str) -> str: ...
@@ -53,6 +75,7 @@ class GeminiSTT(STTProvider):
     async def transcribe(self, audio: bytes, mime: str, language: str) -> str:
         data = await _post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
+            timeout_s=self.timeout_s,
             headers={"x-goog-api-key": self.api_key},
             json={"contents": [{"role": "user", "parts": [
                 {"inline_data": {"mime_type": mime, "data": base64.b64encode(audio).decode()}},
@@ -76,6 +99,7 @@ class SarvamSTT(STTProvider):
     async def transcribe(self, audio: bytes, mime: str, language: str) -> str:
         data = await _post(
             f"{self.base_url}/speech-to-text",
+            timeout_s=self.timeout_s,
             headers={"api-subscription-key": self.api_key},
             files={"file": ("speech.wav", audio, mime)},
             data={"model": self.model, "language_code": bcp47(language)},
@@ -92,6 +116,7 @@ class OpenAISTT(STTProvider):
     async def transcribe(self, audio: bytes, mime: str, language: str) -> str:
         data = await _post(
             f"{self.base_url}/audio/transcriptions",
+            timeout_s=self.timeout_s,
             headers={"Authorization": f"Bearer {self.api_key}"},
             files={"file": ("speech.wav", audio, mime)},
             data={"model": self.model, "language": language},
@@ -175,9 +200,26 @@ class SpeechRegistry:
         if s.openai_api_key:
             self.stt["openai"] = OpenAISTT(s.openai_api_key, s.openai_base_url, s.openai_stt_model)
 
+        for engine in self.stt.values():
+            engine.timeout_s = s.stt_timeout_s
+
     def options(self, kind: str) -> list[str]:
         return ["browser", *(self.stt if kind == "stt" else self.tts).keys()]
 
     def default(self, kind: str) -> str:
         wanted = (self.s.stt_provider if kind == "stt" else self.s.tts_provider).lower()
+        if kind == "stt" and wanted == "auto":
+            return "auto"
         return wanted if wanted in self.options(kind) else "browser"
+
+    def stt_chain(self, first: str | None = None) -> list[str]:
+        """Server STT engines to try in order: the requested one, then the rest of the configured order."""
+        order = [n.strip() for n in self.s.stt_server_order.split(",") if n.strip() in self.stt]
+        order += [n for n in self.stt if n not in order]
+        return [first, *[n for n in order if n != first]] if first in self.stt else order
+
+    def stt_server(self) -> str | None:
+        """The server engine "auto" uses when the browser engine isn't dependable."""
+        wanted = self.s.stt_provider.lower()
+        chain = self.stt_chain(wanted if wanted in self.stt else None)
+        return chain[0] if chain else None

@@ -9,6 +9,9 @@ confirms it is fixed.
   ଓଡ଼ିଆ, اردو — understood (including mixed-in English) and answered natively by the agent.
 * **With no key at all:** English, Kannada and Hindi via the built-in rule engine (reply templates,
   localized category names); other languages get English replies.
+* **Screens:** every citizen screen is translated into all 12 (Urdu lays out right-to-left). Tamil, Telugu,
+  Malayalam, Marathi, Bengali, Gujarati, Punjabi, Odia and Urdu are machine-drafted and need review by
+  native speakers before launch. The admin panel is English only. See [Screen translations](#screen-translations).
   Registry: `services/common/aasha_common/languages.py` — adding a language is one entry.
 
 Built for *India Runs on Voice* (Scaler × Wispr Flow) — Track 01 · Civic services · Bengaluru brief.
@@ -159,13 +162,66 @@ configured key are offered; the browser engine is always available).
 Each service also serves OpenAPI docs at `/docs` inside the Docker network.
 
 * `POST /api/users/auth/register | login | verify`, `GET /api/users/me`, `GET /api/users/leaderboard`
-* `GET /api/issues` (filters: status, category, state, district, city, area_id, mine, bbox, q, sort)
+* `GET /api/issues` (filters: status, category, region, state, district, city, area_id, ward_id, mine, ids, code,
+  bbox, q, sort; cursor-paginated), `GET /api/issues/map` (viewport: complaints zoomed in, grid counts zoomed out),
+  `GET /api/issues/{id}/events` (history, cursor-paginated), `GET /api/issues/regions/{code}/children/{kind}`
 * `POST /api/issues/reports` (dedup), `DELETE /api/issues/reports/{id}` (withdraw within window)
 * `GET|PATCH /api/issues/{id}`, `POST /api/issues/{id}/votes`, `GET /api/issues/nearby`
 * `POST /api/issues/uploads`, `GET /api/issues/categories | areas | geocode | digests/preview | directory/coverage`,
   `GET /api/issues/{id}/responsible`
 * `GET /api/agent/config`, `POST /api/agent/turn | stt | tts`
-* `GET /api/analytics/summary | timeseries | filters | export.csv`
+* `GET /api/analytics/summary | timeseries | filters | export.csv` (streamed)
+* `GET /api/funds/ledger`, `GET /api/funds/ledger/donations | ledger/spending` (cursor-paginated), `ledger.csv` (streamed)
+
+**Pagination.** Lists that grow without limit use cursor (keyset) pagination, the same way in every service
+(`services/common/aasha_common/pagination.py`):
+
+* **Response:** `{"items": [...], "next_cursor": "..." | null, "total": n | null}`. To get the next page, pass
+  `next_cursor` back as `?cursor=`; `null` means the last page. `limit` defaults to 20 and is capped at 100.
+* **Why cursors, not OFFSET:** the cursor is an opaque token holding the last row's sort keys. The next page is
+  `WHERE (keys…, id) < (cursor) ORDER BY keys… DESC, id DESC`, an index seek at any depth that never repeats or
+  skips rows when new ones arrive. Every sort ends with the unique `id` to break ties, and matching indexes exist
+  (migration `0011`).
+* **Bad cursors:** a cursor is tied to its sort; a tampered, stale or wrong-sort cursor returns 400.
+* **Totals:** counting is a full scan, so `total` is only computed on request (`include_total=true`, first page).
+* **Not paginated:** small or ranked lists (categories, leaderboard top 50, place search, nearby duplicates) and
+  map data, which is bounded by the visible area. CSV exports stream rows from a server-side cursor instead of
+  building the file in memory.
+
+## Phones: installable app and voice everywhere
+
+**Install.** Aasha is a Progressive Web App: Chrome and Edge on Android and desktop offer "Install app"
+(Profile → Aasha on your phone). On iPhone and iPad it is Share → Add to Home Screen. Installed, it opens full
+screen from the home screen like any app.
+
+* **Offline shell:** a Workbox service worker (`vite-plugin-pwa`) precaches the app shell, fonts, icons and every
+  language catalogue, so the app opens without a network and shows an offline notice. API responses are never
+  cached: complaint data must be current, and some of it is personal. Map tiles get a small cache (400 tiles, 7 days).
+* **Updates:** a new deploy shows "A new version of Aasha is ready · Update" instead of mixing two versions
+  in one tab; open apps check hourly. nginx serves `sw.js`, the manifest and `index.html` with `no-cache`, and
+  hashed `/assets/*` as immutable, so phones pick up releases.
+* **Icons:** `frontend/public/icons/` (192/512, a maskable 512 for Android shapes, a 180 apple-touch-icon).
+  Service workers need HTTPS in production (localhost is exempt).
+
+**Voice on every browser.** Speech input has two engines:
+
+| Engine | Where | Cost |
+|---|---|---|
+| Browser (Web Speech API) | Chrome, Edge, Android | free; words appear as you speak |
+| Server (`/api/agent/stt`, Gemini / Sarvam / OpenAI) | Safari, iPhone/iPad, Firefox, installed iPhone app | per request |
+
+* **Automatic choice:** `STT_PROVIDER=auto` (the default) picks the browser engine where it is dependable and
+  the server engine elsewhere. Users can still pick one in Profile.
+* **Recording (server engine):** the app records, stops by itself after 1.5 s of silence (or 8 s with no speech,
+  or 60 s at most), converts to 16 kHz mono WAV and uploads it.
+* **Server checks:** the server rejects uploads that are too large (413), not PCM WAV (415), or too short or
+  too long, before calling any paid vendor. It then tries each configured engine in `STT_SERVER_ORDER` until
+  one succeeds, and logs the provider, duration and latency.
+* **Spoken replies on iPhone:** Safari only plays sound a tap started, so the first tap unlocks one shared
+  audio player and the speech synthesiser, and every reply reuses them.
+* **Abuse limits:** the gateway limits each IP to 12 speech requests a minute (burst 6) and 30 assistant turns a
+  minute (burst 10), returning 429, which the app shows as "please wait a minute". Speech uploads are capped at 5 MB
+  at the edge.
 
 ## Local development
 Everything runs in Docker; no local Python needed.
@@ -384,6 +440,23 @@ and **no contact is verified yet**. Known gaps:
 * **Admin → Funds:** record an expense with its invoice link, void with a reason, see donor details.
 * **Before taking real money:** a registered entity to receive it (Section 8 company or trust), with a
   bank account and PAN. Optionally 12A/80G, so donations are tax-deductible (`ORG_*` settings), then Razorpay KYC.
+
+## Screen translations
+
+* **Catalogues:** one file per language in `frontend/src/i18n/locales/<code>.ts`. `en.ts` defines every key;
+  each other file must have exactly the same keys, or the build (`tsc`) fails. English loads with the app;
+  other languages load on demand when picked.
+* **Messages:** `{name}` placeholders, and `{ one, other }` forms for counts (plural rules come from the
+  browser's `Intl.PluralRules`, so each language picks the right form). Use `t("key", { count })` in components.
+* **Right-to-left:** languages listed in `RTL` in `frontend/src/i18n/index.ts` (Urdu) set `<html dir="rtl">`.
+  Styles use logical properties (`margin-inline-start`, `text-align: start`…) so layouts mirror, and arrow
+  icons flip. Charts keep a left-to-right axis on purpose.
+* **Category names** (shown on screens and spoken by Aasha) live in `services/issue_service/app/seed_data.py`
+  and are applied on every start, so existing databases pick up changes.
+* **Adding a language:** add it to the language registry, copy `en.ts` to `<code>.ts` and translate it, add
+  its category names, then run `make test` and `npm run build`.
+* **Status:** en, kn and hi are reviewed; the other nine are machine-drafted. Fix wording by editing the
+  catalogue; no code change needed.
 
 ## Scaling path (beyond the prototype)
 Streaming replies (start speaking the first sentence while the

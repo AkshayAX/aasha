@@ -1,19 +1,20 @@
 import { FormEvent, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { Api, RegionChild, RegionPage, RegionRef } from "../api/client";
+import { Api, Page, RegionChild, RegionChildKind, RegionPage, RegionRef } from "../api/client";
 import { ErrorNote, Spinner } from "../components/common";
 import { Icon } from "../components/icons";
 import { MiniBar, Tile } from "../components/stats";
+import { Key } from "../i18n";
 import { useApp } from "../state/AppContext";
 
 const SERIES = { open: "var(--series-1)", resolved: "var(--series-2)" };
 const TOOLTIP = { background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, color: "var(--text-primary)" };
-const LEVEL: Record<string, string> = {
-  country: "Country", state: "State", district: "District", authority: "City authority", city: "City / town", ward: "Ward",
+const LEVEL: Record<string, Key> = {
+  country: "lvlCountry", state: "lvlState", district: "lvlDistrict", authority: "lvlAuthority", city: "lvlCity", ward: "lvlWard",
 };
-const CHILDREN: [keyof RegionPage["children"], string][] = [
-  ["states", "States and union territories"], ["districts", "Districts"], ["cities", "Cities and towns"], ["wards", "Wards"],
+const CHILDREN: [RegionChildKind, Key][] = [
+  ["states", "childrenStates"], ["districts", "childrenDistricts"], ["cities", "childrenCities"], ["wards", "childrenWards"],
 ];
 
 /** Public accountability page for a place: India, a state, district, city / town or ward. */
@@ -31,13 +32,13 @@ export default function Region() {
   }, [code, lang]);
 
   useEffect(() => {
-    if (page) document.title = `${page.name}: public complaints · Aasha`;
+    if (page) document.title = t("regionDocTitle", { place: page.name });
     return () => { document.title = "Aasha"; };
-  }, [page]);
+  }, [page, t]);
 
   const share = async () => {
     const url = window.location.href;
-    const text = page ? `${page.name}: ${page.totals.open} complaints pending on Aasha` : "Aasha";
+    const text = page ? t("regionShareText", { place: page.name, count: page.totals.open }) : "Aasha";
     try {
       if (navigator.share) await navigator.share({ title: text, text, url });
       else {
@@ -48,10 +49,11 @@ export default function Region() {
     } catch { /* share sheet dismissed */ }
   };
 
-  if (error) return <section className="stack"><ErrorNote error={error} /><Link to="/regions">All of India</Link></section>;
+  if (error) return <section className="stack"><ErrorNote error={error} /><Link to="/regions">{t("allStates")}</Link></section>;
   if (!page) return <Spinner />;
+  const days = (d: number | null) => (d == null ? "–" : d < 1 ? t("underOneDay") : t("daysShort", { n: d }));
   const tot = page.totals;
-  const month = (m: string) => new Date(`${m}-01`).toLocaleDateString(lang === "kn" ? "kn-IN" : "en-IN", { month: "short" });
+  const month = (m: string) => new Date(`${m}-01`).toLocaleDateString(`${lang}-IN`, { month: "short" });
 
   return (
     <section className="dashboard viz-root region">
@@ -65,31 +67,31 @@ export default function Region() {
       )}
       <div className="page-head">
         <div>
-          <p className="eyebrow">{LEVEL[page.level]}</p>
+          <p className="eyebrow">{t(LEVEL[page.level])}</p>
           <h2 style={{ margin: 0 }}>{page.name}</h2>
           {page.office && (
             <p className="muted small">
-              Complaints here go to {page.office.name}
-              {page.office.helpline && <> · helpline {page.office.helpline}</>}
-              {page.office.website && <> · <a href={page.office.website} target="_blank" rel="noreferrer">website</a></>}
+              {t("complaintsGoTo", { office: page.office.name })}
+              {page.office.helpline && <> · {t("helpline")} {page.office.helpline}</>}
+              {page.office.website && <> · <a href={page.office.website} target="_blank" rel="noreferrer">{t("website")}</a></>}
             </p>
           )}
         </div>
-        <button className="btn ghost small" onClick={share}><Icon name="share" size={16} /> {copied ? "Link copied" : "Share"}</button>
+        <button className="btn ghost small" onClick={share}><Icon name="share" size={16} /> {copied ? t("linkCopied") : t("share")}</button>
       </div>
 
       <div className="tiles">
-        <Tile label={t("open")} value={tot.open} sub={`${tot.open_over_30_days} pending over 30 days`} />
+        <Tile label={t("open")} value={tot.open} sub={t("pendingOver30", { count: tot.open_over_30_days })} />
         <Tile label={t("resolved")} value={tot.resolved}
-              sub={tot.resolution_rate == null ? "no complaints yet" : `${tot.resolution_rate}% of ${tot.issues} complaints`} />
-        <Tile label="Median time to fix" value={days(tot.median_days_to_resolve)}
-              sub={`${tot.reopened} reopened after a false fix`} />
-        <Tile label="High severity pending" value={tot.open_high_severity} sub={`${tot.reports} citizen reports`} />
+              sub={tot.resolution_rate == null ? t("noComplaintsYet") : t("shareOfComplaints", { rate: tot.resolution_rate, count: tot.issues })} />
+        <Tile label={t("medianTimeToFix")} value={days(tot.median_days_to_resolve)}
+              sub={t("reopenedAfterFalseFix", { count: tot.reopened })} />
+        <Tile label={t("highSeverityPending")} value={tot.open_high_severity} sub={t("citizenReportsCount", { count: tot.reports })} />
       </div>
 
       {page.oldest_open.length > 0 && (
         <div className="chart-card">
-          <h3>Longest pending</h3>
+          <h3>{t("longestPending")}</h3>
           <ul className="pending-list">
             {page.oldest_open.map((i) => (
               <li key={i.id}>
@@ -97,7 +99,7 @@ export default function Region() {
                   <Link to={`/issues/${i.id}`}><strong>{i.title}</strong></Link>
                   <div className="muted small">{i.code}{i.address ? ` · ${i.address}` : ""} · {i.reporters_count} {i.reporters_count === 1 ? t("reporter") : t("reporters")}</div>
                 </div>
-                <span className={`days ${i.days_open > 30 ? "late" : ""}`}>{i.days_open} {i.days_open === 1 ? "day" : "days"}</span>
+                <span className={`days ${i.days_open > 30 ? "late" : ""}`}>{t("daysCount", { count: i.days_open })}</span>
               </li>
             ))}
           </ul>
@@ -106,7 +108,7 @@ export default function Region() {
 
       {tot.issues > 0 && (
         <div className="chart-card">
-          <h3>Reported vs fixed, last 12 months</h3>
+          <h3>{t("reportedVsFixed12m")}</h3>
           <ResponsiveContainer width="100%" height={200}>
             <BarChart data={page.months} margin={{ top: 8, right: 8, left: -20, bottom: 0 }} barGap={2} barCategoryGap="20%">
               <CartesianGrid stroke="var(--grid)" vertical={false} />
@@ -114,7 +116,7 @@ export default function Region() {
               <YAxis allowDecimals={false} tick={{ fill: "var(--text-secondary)", fontSize: 11 }} axisLine={false} tickLine={false} />
               <Tooltip labelFormatter={(m) => month(String(m))} cursor={{ fill: "var(--hover)" }} contentStyle={TOOLTIP} />
               <Legend wrapperStyle={{ fontSize: 12, color: "var(--text-secondary)" }} />
-              <Bar isAnimationActive={false} dataKey="reported" name="Reported" fill={SERIES.open} radius={[4, 4, 0, 0]} />
+              <Bar isAnimationActive={false} dataKey="reported" name={t("reportedSeries")} fill={SERIES.open} radius={[4, 4, 0, 0]} />
               <Bar isAnimationActive={false} dataKey="resolved" name={t("resolved")} fill={SERIES.resolved} radius={[4, 4, 0, 0]} />
             </BarChart>
           </ResponsiveContainer>
@@ -123,7 +125,7 @@ export default function Region() {
 
       {page.by_category.length > 0 && (
         <div className="chart-card">
-          <h3>By category</h3>
+          <h3>{t("byCategory")}</h3>
           <ResponsiveContainer width="100%" height={Math.max(140, page.by_category.length * 34)}>
             <BarChart data={page.by_category} layout="vertical" margin={{ top: 0, right: 16, left: 8, bottom: 0 }} barCategoryGap={6}>
               <CartesianGrid stroke="var(--grid)" horizontal={false} />
@@ -139,32 +141,44 @@ export default function Region() {
       )}
 
       {CHILDREN.map(([key, title]) => {
-        const rows = page.children[key];
-        return rows && rows.length > 0 ? <ChildTable key={key} title={title} rows={rows} /> : null;
+        const first = page.children[key];
+        return first && first.items.length > 0
+          ? <ChildTable key={`${page.code}:${key}`} code={page.code} kind={key} title={t(title)} first={first} days={days} />
+          : null;
       })}
 
-      {tot.issues === 0 && <p className="muted">No complaints here yet. <Link to="/">Report one</Link>.</p>}
+      {tot.issues === 0 && <p className="muted">{t("noComplaintsHere")} <Link to="/">{t("reportOne")}</Link></p>}
       <p className="muted small">
-        Public data: anyone can share this page. Counts include every complaint filed here; a complaint is fixed only
-        when the citizens who reported it confirm it. Names and phone numbers are never shown.
+        {t("regionPublicNote")}
       </p>
     </section>
   );
 }
 
-function days(d: number | null) {
-  if (d == null) return "–";
-  return d < 1 ? "< 1 d" : `${d} d`;
-}
-
-function ChildTable({ title, rows }: { title: string; rows: RegionChild[] }) {
+function ChildTable({ code, kind, title, first, days }: {
+  code: string; kind: RegionChildKind; title: string; first: Page<RegionChild>; days: (d: number | null) => string;
+}) {
   const { t } = useApp();
+  const [rows, setRows] = useState(first.items);
+  const [cursor, setCursor] = useState(first.next_cursor);
+  const [busy, setBusy] = useState(false);
+  const more = async () => {
+    if (!cursor || busy) return;
+    setBusy(true);
+    try {
+      const next = await Api.regionChildren(code, kind, cursor);
+      setRows((r) => [...r, ...next.items]);
+      setCursor(next.next_cursor);
+    } finally {
+      setBusy(false);
+    }
+  };
   const max = Math.max(...rows.map((r) => r.open), 1);
   return (
     <div className="chart-card">
       <h3>{title}</h3>
       <table className="table">
-        <thead><tr><th>Place</th><th>{t("open")}</th><th>{t("resolved")}</th><th>Median fix</th><th>Oldest pending</th></tr></thead>
+        <thead><tr><th>{t("place")}</th><th>{t("open")}</th><th>{t("resolved")}</th><th>{t("medianFix")}</th><th>{t("oldestPending")}</th></tr></thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.code}>
@@ -172,16 +186,22 @@ function ChildTable({ title, rows }: { title: string; rows: RegionChild[] }) {
               <td><MiniBar value={r.open} max={max} /></td>
               <td>{r.resolved}</td>
               <td>{days(r.median_days_to_resolve)}</td>
-              <td>{r.oldest_open_days == null ? "–" : `${r.oldest_open_days} d`}</td>
+              <td>{r.oldest_open_days == null ? "–" : t("daysShort", { n: r.oldest_open_days })}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      {cursor && (
+        <button className="btn ghost small load-more" onClick={more} disabled={busy}>
+          {busy ? t("loading") : `${t("loadMore")}${first.total ? ` (${rows.length} / ${first.total})` : ""}`}
+        </button>
+      )}
     </div>
   );
 }
 
 function RegionSearch() {
+  const { t } = useApp();
   const nav = useNavigate();
   const [q, setQ] = useState("");
   const [found, setFound] = useState<(RegionRef & { state: string; issues?: number })[]>([]);
@@ -193,15 +213,15 @@ function RegionSearch() {
   const submit = (e: FormEvent) => { e.preventDefault(); if (found[0]) nav(`/regions/${found[0].code}`); };
   return (
     <form className="region-search" onSubmit={submit} role="search">
-      <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find your state, district, city or town"
-             aria-label="Find a place" />
+      <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("findPlace")}
+             aria-label={t("findPlaceLabel")} />
       {found.length > 0 && (
         <ul className="region-results">
           {found.map((f) => (
             <li key={f.code}>
               <Link to={`/regions/${f.code}`}>{f.name}</Link>
-              <span className="muted small"> · {LEVEL[f.level]}{f.state && f.level !== "state" ? `, ${f.state}` : ""}
-                {f.issues ? ` · ${f.issues} complaints` : ""}</span>
+              <span className="muted small"> · {t(LEVEL[f.level])}{f.state && f.level !== "state" ? `, ${f.state}` : ""}
+                {f.issues ? ` · ${t("complaintsCount", { count: f.issues })}` : ""}</span>
             </li>
           ))}
         </ul>

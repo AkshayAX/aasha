@@ -1,13 +1,13 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Funds, inr, Ledger } from "../api/client";
+import { usePaged } from "../state/usePaged";
 import { ErrorNote } from "./common";
-
-type Donations = Awaited<ReturnType<typeof Funds.adminDonations>>;
 
 /** Admin: record spending (with the invoice link), void mistakes with a reason, see donations with donor details. */
 export default function FundsAdmin() {
   const [ledger, setLedger] = useState<Ledger | null>(null);
-  const [donations, setDonations] = useState<Donations>([]);
+  const donationList = usePaged((cursor) => Funds.adminDonations(cursor), []);
+  const donations = donationList.items ?? [];
   const [categories, setCategories] = useState<string[]>([]);
   const [provider, setProvider] = useState("");
   const [mode, setMode] = useState("");
@@ -19,8 +19,8 @@ export default function FundsAdmin() {
 
   const refresh = useCallback(() => {
     Funds.ledger().then(setLedger).catch((e) => setError(e.message));
-    Funds.adminDonations().then(setDonations).catch((e) => setError(e.message));
-  }, []);
+    void donationList.reload();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     refresh();
     Funds.adminSummary().then((s) => {
@@ -96,7 +96,7 @@ export default function FundsAdmin() {
           <table className="board">
             <thead><tr><th>Receipt</th><th>Donor</th><th className="num">Amount</th><th>Status</th></tr></thead>
             <tbody>
-              {donations.slice(0, 30).map((d) => (
+              {donations.map((d) => (
                 <tr key={d.id}>
                   <td className="small">{d.receipt_number}<div className="muted">{new Date(d.created_at).toLocaleString()}</div></td>
                   <td className="small">{d.name}<div className="muted">{d.email}</div></td>
@@ -106,6 +106,11 @@ export default function FundsAdmin() {
               ))}
             </tbody>
           </table>
+          {donationList.hasMore && (
+            <button className="btn ghost small load-more" onClick={donationList.loadMore} disabled={donationList.loading}>
+              {donationList.loading ? "Loading…" : "Load more"}
+            </button>
+          )}
         </>
       )}
     </div>

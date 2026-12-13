@@ -292,5 +292,8 @@ async def leaderboard(session: AsyncSession, period: str, state_code: str | None
             q = q.where(PointsEntry.state_code == state_code)
         rows = (await session.execute(q.group_by(User.nickname).having(func.sum(PointsEntry.points) > 0)
                                       .order_by(text("pts DESC"), User.nickname).limit(limit))).all()
-    return [{"rank": i, "nickname": n, "points": int(p), "level": level_for(int(p))["name"] if start is None
-             and state_code is None else None} for i, (n, p) in enumerate(rows, start=1)]
+    overall = start is None and state_code is None   # a level only makes sense for all-time totals
+    return [{"rank": i, "nickname": n, "points": int(p),
+             "level": level_for(int(p))["name"] if overall else None,
+             "level_number": level_for(int(p))["level"] if overall else None}
+            for i, (n, p) in enumerate(rows, start=1)]

@@ -155,25 +155,40 @@ async def timeseries(f: Filters = Depends(), window: int = Query(60, ge=7, le=36
         FROM days d ORDER BY d.day""", params)
 
 
-@router.get("/export.csv")
-async def export_csv(f: Filters = Depends(), session: AsyncSession = Depends(db.session)) -> StreamingResponse:
-    """Area statistics for journalists / content creators. Only public fields (nicknames, no phones)."""
-    data = await rows(session, f"""
-        SELECT 'AAS-' || lpad(i.number::text, 5, '0') AS code, c.name_en AS category, i.title, i.status,
-               i.severity, i.reporters_count, i.resolved_votes, i.unresolved_votes, i.reopened_count,
-               a.name AS area, a.city, a.district, a.state, round(i.lat::numeric, 5) AS lat,
-               round(i.lng::numeric, 5) AS lng, i.created_at, i.last_reported_at, i.resolved_at,
-               i.created_by_nick AS first_reported_by
-        {BASE} WHERE {f.where} ORDER BY i.created_at DESC LIMIT 50000""", f.params)
+EXPORT_COLUMNS = ["code", "category", "title", "status", "severity", "reporters_count", "resolved_votes",
+                  "unresolved_votes", "reopened_count", "area", "city", "district", "state", "lat", "lng",
+                  "created_at", "last_reported_at", "resolved_at", "first_reported_by"]
+
+
+def _csv_line(row) -> str:
     buf = io.StringIO()
-    if data:
-        writer = csv.DictWriter(buf, fieldnames=list(data[0].keys()))
-        writer.writeheader()
-        writer.writerows(data)
-    else:
-        buf.write("no issues match these filters\n")
+    csv.writer(buf).writerow(row)
+    return buf.getvalue()
+
+
+async def _export_rows(f: Filters) -> AsyncIterator[str]:
+    """Streams every matching issue from a server-side cursor in batches, so memory stays flat for any size.
+    The session is opened here (not via Depends) because it must stay open while the response body streams."""
+    yield _csv_line(EXPORT_COLUMNS)
+    async with db.session_factory() as session:
+        result = await session.stream(text(f"""
+            SELECT 'AAS-' || lpad(i.number::text, 5, '0') AS code, c.name_en AS category, i.title, i.status,
+                   i.severity, i.reporters_count, i.resolved_votes, i.unresolved_votes, i.reopened_count,
+                   a.name AS area, a.city, a.district, a.state, round(i.lat::numeric, 5) AS lat,
+                   round(i.lng::numeric, 5) AS lng, i.created_at, i.last_reported_at, i.resolved_at,
+                   i.created_by_nick AS first_reported_by
+            {BASE} WHERE {f.where} ORDER BY i.created_at DESC, i.id DESC""").execution_options(yield_per=1000),
+            f.params)
+        async for row in result:
+            yield _csv_line(row)
+
+
+@router.get("/export.csv")
+async def export_csv(f: Filters = Depends()) -> StreamingResponse:
+    """Every issue matching the filters, for journalists / content creators. Only public fields (nicknames,
+    never phones or names)."""
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv",
+    return StreamingResponse(_export_rows(f), media_type="text/csv; charset=utf-8",
                              headers={"Content-Disposition": f'attachment; filename="aasha-issues-{stamp}.csv"'})
 
 

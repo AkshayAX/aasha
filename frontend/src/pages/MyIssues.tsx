@@ -1,44 +1,40 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Api, Issue } from "../api/client";
 import { ErrorNote, IssueCard, Spinner } from "../components/common";
 import { Icon } from "../components/icons";
 import { useApp } from "../state/AppContext";
+import { usePaged } from "../state/usePaged";
 
 export default function MyIssues() {
-  const { t, user, lang, refreshUser } = useApp();
-  const [items, setItems] = useState<Issue[] | null>(null);
+  const { t, user, refreshUser } = useApp();
   const [filter, setFilter] = useState<"all" | "open" | "resolved">("all");
-  const [error, setError] = useState("");
-
-  const load = useCallback(async () => {
-    try {
-      setItems((await Api.issues({ mine: true, status: filter, limit: 100 })).items);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, [filter]);
-
-  useEffect(() => {
-    if (user) load();
-  }, [user, load]);
+  const [voteError, setVoteError] = useState("");
+  const list = usePaged<Issue>(
+    (cursor) => Api.issues({ mine: true, status: filter, limit: 20, cursor: cursor ?? undefined }),
+    [filter, user?.id], !!user,
+  );
+  const items = list.items;
+  const error = voteError || list.error;
 
   if (!user) {
     return (
       <section className="card center">
-        <p>{lang === "kn" ? "ನಿಮ್ಮ ದೂರುಗಳನ್ನು ನೋಡಲು ಲಾಗಿನ್ ಆಗಿ." : "Log in to see the issues you reported."}</p>
+        <p>{t("loginToSeeMine")}</p>
         <Link className="btn primary" to="/login">{t("login")}</Link>
       </section>
     );
   }
 
+  // Update the voted complaint in place, so the list (and the pages already loaded) stays where it is.
   const vote = async (id: string, v: "resolved" | "unresolved") => {
-    setError("");
+    setVoteError("");
     try {
-      await Api.vote(id, v);
-      await Promise.all([load(), refreshUser()]);
+      const { issue } = await Api.vote(id, v);
+      list.setItems((prev) => prev && prev.map((i) => (i.id === issue.id ? issue : i)));
+      await refreshUser();
     } catch (e) {
-      setError((e as Error).message);
+      setVoteError((e as Error).message);
     }
   };
 
@@ -55,9 +51,7 @@ export default function MyIssues() {
         </div>
       </div>
       <p className="muted small" style={{ marginBottom: "0.9rem" }}>
-        {lang === "kn"
-          ? "ವರದಿ ಮಾಡಿದ ಎಲ್ಲರ ಬಹುಮತದಿಂದ ಸ್ಥಿತಿ ನಿರ್ಧಾರವಾಗುತ್ತದೆ. ನೀವು ಯಾವಾಗ ಬೇಕಾದರೂ ನಿಮ್ಮ ಮತ ಬದಲಾಯಿಸಬಹುದು."
-          : "Status follows the majority of everyone who reported the issue. You can change your vote any time — the history is kept."}
+        {t("statusFollowsMajority")}
       </p>
       <ErrorNote error={error} />
       {items === null ? <Spinner /> : items.length === 0 ? <p className="muted">{t("empty")}</p> : (
@@ -65,7 +59,7 @@ export default function MyIssues() {
           {items.map((i) => (
             <IssueCard key={i.id} issue={i} actions={
               <>
-                <span className="tally" title={lang === "kn" ? "ಮತಗಳು: ಸರಿಯಾಗಿದೆ / ಇಲ್ಲ" : "Votes: fixed / not fixed"}>
+                <span className="tally" title={t("votesFixedNotFixed")}>
                   <span><Icon name="check" size={14} />{i.resolved_votes}</span>
                   <span><Icon name="cross" size={14} />{i.unresolved_votes}</span>
                 </span>
@@ -75,6 +69,11 @@ export default function MyIssues() {
             } />
           ))}
         </div>
+      )}
+      {list.hasMore && (
+        <button className="btn ghost load-more" onClick={list.loadMore} disabled={list.loading}>
+          {list.loading ? t("loading") : t("loadMore")}
+        </button>
       )}
     </section>
   );

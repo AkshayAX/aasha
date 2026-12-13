@@ -13,7 +13,7 @@ const SERIES = { open: "var(--series-1)", resolved: "var(--series-2)" };
 type Filters = Awaited<ReturnType<typeof Api.filters>>;
 
 export default function Dashboard() {
-  const { t, lang, user, tx } = useApp();
+  const { t, lang, user } = useApp();
   const [opts, setOpts] = useState<Filters | null>(null);
   const [state, setState] = useState("");
   const [district, setDistrict] = useState("");
@@ -63,14 +63,14 @@ export default function Dashboard() {
   const avgH = tot?.avg_resolution_hours != null ? Number(tot.avg_resolution_hours) : null;
   const catLabel = (c: Summary["by_category"][number]) => c.names?.[lang] || c.name_en;
   const catData = (summary?.by_category || []).map((c) => ({ name: catLabel(c), open: c.open, resolved: c.resolved }));
-  const shortDay = (d: string) => new Date(d).toLocaleDateString(lang === "kn" ? "kn-IN" : "en-IN", { day: "numeric", month: "short" });
+  const shortDay = (d: string) => new Date(d).toLocaleDateString(`${lang}-IN`, { day: "numeric", month: "short" });
 
   return (
     <section className="dashboard viz-root">
       <div className="page-head">
-        <h2>{lang === "kn" ? "ಸಾರ್ವಜನಿಕ ದೂರುಗಳ ವರದಿ" : "Public complaints report"}</h2>
+        <h2>{t("publicReport")}</h2>
         <div className="row-actions">
-          <Link className="btn ghost small" to="/regions"><Icon name="map" size={16} /> By place</Link>
+          <Link className="btn ghost small" to="/regions"><Icon name="map" size={16} /> {t("byPlace")}</Link>
           <button className="btn ghost small" onClick={download}><Icon name="download" size={16} /> {t("download")}</button>
         </div>
       </div>
@@ -89,10 +89,10 @@ export default function Dashboard() {
           {opts?.categories.map((c) => <option key={c.id} value={c.id}>{c.names?.[lang] || c.name_en}</option>)}
         </select>
         <select value={days} onChange={(e) => setDays(e.target.value)} aria-label="Period">
-          <option value="">{lang === "kn" ? "ಎಲ್ಲಾ ಸಮಯ" : "All time"}</option>
-          <option value="7">7 days</option>
-          <option value="30">30 days</option>
-          <option value="90">90 days</option>
+          <option value="">{t("allTime")}</option>
+          <option value="7">{t("lastDays", { count: 7 })}</option>
+          <option value="30">{t("lastDays", { count: 30 })}</option>
+          <option value="90">{t("lastDays", { count: 90 })}</option>
         </select>
         {user && (
           <label className="toggle">
@@ -105,17 +105,17 @@ export default function Dashboard() {
       {!tot ? <Spinner /> : (
         <>
           <div className="tiles">
-            <Tile label={lang === "kn" ? "ಸಮಸ್ಯೆಗಳು" : "Issues"} value={tot.issues} sub={`${tot.reports} ${lang === "kn" ? "ವರದಿಗಳು" : "citizen reports"}`} />
-            <Tile label={t("open")} value={tot.open} sub={`${tot.open_high_severity} ${lang === "kn" ? "ಹೆಚ್ಚು ತೀವ್ರ" : "high severity"}`} />
-            <Tile label={t("resolved")} value={tot.resolved} sub={`${tot.resolution_rate}% ${lang === "kn" ? "ಪರಿಹಾರ ದರ" : "resolution rate"}`} />
-            <Tile label={lang === "kn" ? "ಸರಾಸರಿ ಪರಿಹಾರ ಸಮಯ" : "Avg. time to resolve"}
-                  value={avgH == null ? "—" : avgH >= 48 ? `${(avgH / 24).toFixed(1)} d` : `${avgH.toFixed(0)} h`}
-                  sub={`${tot.reopened} ${lang === "kn" ? "ಮತ್ತೆ ತೆರೆದವು" : "reopened"}`} />
-            <Tile label={lang === "kn" ? "ಭಾಗವಹಿಸಿದ ನಾಗರಿಕರು" : "Citizens participating"} value={tot.citizens} />
+            <Tile label={t("issues")} value={tot.issues} sub={t("citizenReportsCount", { count: tot.reports })} />
+            <Tile label={t("open")} value={tot.open} sub={t("highSeverityCount", { count: tot.open_high_severity })} />
+            <Tile label={t("resolved")} value={tot.resolved} sub={t("resolutionRate", { rate: tot.resolution_rate })} />
+            <Tile label={t("avgTimeToResolve")}
+                  value={avgH == null ? "—" : avgH >= 48 ? t("daysShort", { n: (avgH / 24).toFixed(1) }) : t("hoursShort", { n: avgH.toFixed(0) })}
+                  sub={t("reopenedCount", { count: tot.reopened })} />
+            <Tile label={t("citizensParticipating")} value={tot.citizens} />
           </div>
 
           <div className="chart-card">
-            <h3>{lang === "kn" ? "ದಿನದ ವರದಿ ಮತ್ತು ಪರಿಹಾರ" : "Issues reported vs resolved per day"}</h3>
+            <h3>{t("reportedVsResolvedDaily")}</h3>
             <ResponsiveContainer width="100%" height={220}>
               <BarChart data={series} margin={{ top: 8, right: 8, left: -20, bottom: 0 }} barGap={2} barCategoryGap="20%">
                 <CartesianGrid stroke="var(--grid)" vertical={false} />
@@ -124,14 +124,14 @@ export default function Dashboard() {
                 <Tooltip labelFormatter={shortDay} cursor={{ fill: "var(--hover)" }}
                          contentStyle={{ background: "var(--surface-1)", border: "1px solid var(--border)", borderRadius: 8, color: "var(--text-primary)" }} />
                 <Legend wrapperStyle={{ fontSize: 12, color: "var(--text-secondary)" }} />
-                <Bar isAnimationActive={false} dataKey="reported" name={tx({ en: "Reported", kn: "ವರದಿಯಾದವು", hi: "दर्ज" })} fill={SERIES.open} radius={[4, 4, 0, 0]} />
+                <Bar isAnimationActive={false} dataKey="reported" name={t("reportedSeries")} fill={SERIES.open} radius={[4, 4, 0, 0]} />
                 <Bar isAnimationActive={false} dataKey="resolved" name={t("resolved")} fill={SERIES.resolved} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
 
           <div className="chart-card">
-            <h3>{lang === "kn" ? "ವರ್ಗದ ಪ್ರಕಾರ" : "By category"}</h3>
+            <h3>{t("byCategory")}</h3>
             <ResponsiveContainer width="100%" height={Math.max(160, catData.length * 34)}>
               <BarChart data={catData} layout="vertical" margin={{ top: 0, right: 16, left: 8, bottom: 0 }} barCategoryGap={6}>
                 <CartesianGrid stroke="var(--grid)" horizontal={false} />
@@ -143,19 +143,19 @@ export default function Dashboard() {
                 <Bar isAnimationActive={false} dataKey="resolved" name={t("resolved")} stackId="s" fill={SERIES.resolved} stroke="var(--surface-1)" strokeWidth={2} radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
-            <button className="link-btn small" onClick={() => setShowTable((s) => !s)}>{showTable ? "Hide table" : "Show as table"}</button>
+            <button className="link-btn small" onClick={() => setShowTable((s) => !s)}>{showTable ? t("hideTable") : t("showAsTable")}</button>
             {showTable && (
               <table className="table">
-                <thead><tr><th>{t("category")}</th><th>{t("open")}</th><th>{t("resolved")}</th><th>{lang === "kn" ? "ವರದಿಗಳು" : "Reports"}</th></tr></thead>
+                <thead><tr><th>{t("category")}</th><th>{t("open")}</th><th>{t("resolved")}</th><th>{t("reports")}</th></tr></thead>
                 <tbody>{summary!.by_category.map((c) => <tr key={c.id}><td>{catLabel(c)}</td><td>{c.open}</td><td>{c.resolved}</td><td>{c.reports}</td></tr>)}</tbody>
               </table>
             )}
           </div>
 
           <div className="chart-card">
-            <h3>{lang === "kn" ? "ಹೆಚ್ಚು ತೆರೆದ ಸಮಸ್ಯೆಗಳಿರುವ ಪ್ರದೇಶಗಳು" : "Areas with the most open issues"}</h3>
+            <h3>{t("areasMostOpen")}</h3>
             <table className="table">
-              <thead><tr><th>{lang === "kn" ? "ಪ್ರದೇಶ" : "Area"}</th><th>{t("open")}</th><th>{t("resolved")}</th><th>{lang === "kn" ? "ವರದಿಗಳು" : "Reports"}</th></tr></thead>
+              <thead><tr><th>{t("area")}</th><th>{t("open")}</th><th>{t("resolved")}</th><th>{t("reports")}</th></tr></thead>
               <tbody>
                 {summary!.by_region.map((r) => (
                   <tr key={`${r.area}-${r.city}`}>
@@ -169,11 +169,6 @@ export default function Dashboard() {
             </table>
           </div>
 
-          <p className="muted small">
-            {lang === "kn"
-              ? "ಡೇಟಾ ಸಾರ್ವಜನಿಕ: ಪತ್ರಕರ್ತರು ಮತ್ತು ಕಂಟೆಂಟ್ ಕ್ರಿಯೇಟರ್‌ಗಳು CSV ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ ವರದಿ ಮಾಡಬಹುದು. ಫೋನ್/ಹೆಸರು ಎಂದಿಗೂ ಹಂಚಲಾಗುವುದಿಲ್ಲ."
-              : "Open data: journalists and creators can download the CSV for any area. Only nicknames are included — never phone numbers or names."}
-          </p>
         </>
       )}
     </section>

@@ -21,6 +21,8 @@ export interface RegionChild extends RegionRef {
   median_days_to_resolve: number | null;
   oldest_open_days: number | null;
 }
+export type RegionChildKind = "states" | "districts" | "cities" | "wards";
+
 export interface RegionPage extends RegionRef {
   state_code: string | null;
   breadcrumbs: RegionRef[];
@@ -31,7 +33,8 @@ export interface RegionPage extends RegionRef {
   months: { month: string; reported: number; resolved: number }[];
   oldest_open: { id: string; code: string; title: string; category_id: string; severity: string; reporters_count: number;
     address: string | null; created_at: string; days_open: number }[];
-  children: { states?: RegionChild[]; districts?: RegionChild[]; cities?: RegionChild[]; wards?: RegionChild[] };
+  /** First page of each child list; more via Api.regionChildren(code, kind, next_cursor). */
+  children: Partial<Record<RegionChildKind, Page<RegionChild>>>;
 }
 
 export interface OtpSent {
@@ -42,7 +45,7 @@ export interface OtpSent {
   demo_code: string | null;
 }
 
-export interface LeaderRow { rank: number; nickname: string; points: number; level: string | null }
+export interface LeaderRow { rank: number; nickname: string; points: number; level: string | null; level_number: number | null }
 
 export interface BadgeProgress {
   id: string;
@@ -102,6 +105,8 @@ export interface MailBox {
   mails: { id: string; kind: string; period: string; to: string; subject: string; contact_status: string;
     issues: number; status: string; attempts: number; last_error: string | null; created_at: string;
     sent_at: string | null }[];
+  mails_next_cursor: string | null;
+  runs_next_cursor: string | null;
   runs: { kind: string; period: string; run: number; actor: string; built_at: string; mails: number;
     issues: number; held: Record<string, number> }[];
 }
@@ -210,9 +215,26 @@ export interface Issue {
   distance_m?: number | null;
 }
 
+export interface TimelineEvent { type: string; user_nick: string | null; meta: Record<string, unknown> | null; created_at: string }
+
+/** A cursor page: pass next_cursor back as `cursor` for the next page (null = last page). */
+export interface Page<T> {
+  items: T[];
+  next_cursor: string | null;
+  total?: number | null;
+}
+
+export interface MapView { south: number; west: number; north: number; east: number; zoom: number }
+export interface MapCluster { lat: number; lng: number; issues: number; open: number; reporters: number }
+export type MapData =
+  | { kind: "issues"; in_view: number; truncated: boolean; items: Issue[] }
+  | { kind: "clusters"; in_view: number; truncated: boolean; items: MapCluster[] };
+
 export interface IssueDetail extends Issue {
-  reports: { id: string; user_nick: string; description: string; language: string; photo_url: string | null; created_at: string }[];
-  timeline: { type: string; user_nick: string | null; meta: Record<string, unknown> | null; created_at: string }[];
+  /** Newest events in time order; older ones via Api.issueEvents(id, timeline_next_cursor). */
+  timeline: TimelineEvent[];
+  timeline_total: number;
+  timeline_next_cursor: string | null;
   me: {
     report_id: string;
     reported_at: string;
@@ -265,7 +287,8 @@ export interface TurnResult {
 
 export interface AgentConfig {
   llm: { provider: string; model: string; available: boolean; last_error: string | null };
-  stt: { default: string; options: string[] };
+  /** default "auto" lets the app choose per device; server = the server engine "auto" falls back to. */
+  stt: { default: string; options: string[]; server: string | null };
   tts: { default: string; options: string[] };
   languages: { code: string; name: string; native: string; bcp47: string; tier: "full" | "ai" }[];
 }
@@ -331,6 +354,8 @@ export const Api = {
     api<{ access_token: string; user: User }>("/api/users/auth/verify", { method: "POST", json: { phone, code } }),
   authOptions: () => api<{ sms: boolean; demo_numbers: string[]; demo_code: string | null }>("/api/users/auth/options"),
   me: () => api<User>("/api/users/me"),
+  regionChildren: (code: string, kind: RegionChildKind, cursor: string) =>
+    api<Page<RegionChild>>(`/api/issues/regions/${encodeURIComponent(code)}/children/${kind}?cursor=${encodeURIComponent(cursor)}`),
   region: (code: string, lang: string) => api<RegionPage>(`/api/issues/regions/${encodeURIComponent(code)}?lang=${lang}`),
   regionSearch: (q: string) =>
     api<(RegionRef & { state: string; issues?: number })[]>(`/api/issues/regions/search?q=${encodeURIComponent(q)}`),
@@ -344,7 +369,15 @@ export const Api = {
   issues: (params: Record<string, string | number | boolean | undefined>) => {
     const q = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => v !== undefined && v !== "" && q.set(k, String(v)));
-    return api<{ total: number; items: Issue[] }>(`/api/issues?${q}`);
+    return api<Page<Issue>>(`/api/issues?${q}`);
+  },
+  issueEvents: (id: string, cursor: string) =>
+    api<Page<TimelineEvent>>(`/api/issues/${id}/events?cursor=${encodeURIComponent(cursor)}&limit=50`),
+  issuesMap: (v: MapView, filters: { status: string; category: string }, signal?: AbortSignal) => {
+    const q = new URLSearchParams({ min_lat: String(v.south), min_lng: String(v.west), max_lat: String(v.north),
+      max_lng: String(v.east), zoom: String(v.zoom), status: filters.status });
+    if (filters.category) q.set("category", filters.category);
+    return api<MapData>(`/api/issues/map?${q}`, { signal });
   },
   issue: (id: string) => api<IssueDetail>(`/api/issues/${id}`),
   vote: (id: string, vote: "resolved" | "unresolved") =>
@@ -362,7 +395,8 @@ export const Api = {
         `/api/issues/admin/directory/files/${kind}/upload?mode=${opts.mode}&dry_run=${opts.dryRun}`,
         { method: "POST", body: fd });
     },
-    imports: () => api<DirectoryImport[]>("/api/issues/admin/directory/imports"),
+    imports: (cursor?: string | null) =>
+      api<Page<DirectoryImport>>(`/api/issues/admin/directory/imports${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
     digestPreview: (kind: "daily" | "monthly") => api<DigestPreview>(`/api/issues/admin/digests/preview?kind=${kind}`),
     digestHtml: (kind: "daily" | "monthly", positionCode: string) =>
       api<Blob>(`/api/issues/admin/digests/preview/${positionCode}.html?kind=${kind}`).then((b) => b.text()),
@@ -375,6 +409,8 @@ export const Api = {
         `/api/issues/admin/digests/send-now?kind=${kind}` +
           (positionCode ? `&position_code=${encodeURIComponent(positionCode)}` : ""), { method: "POST" }),
     outbox: () => api<MailBox>("/api/issues/admin/mail/outbox"),
+    outboxMails: (cursor: string) =>
+      api<Page<MailBox["mails"][number]>>(`/api/issues/admin/mail/outbox/mails?cursor=${encodeURIComponent(cursor)}`),
     retryMail: (id: string) => api<{ status: string }>(`/api/issues/admin/mail/${id}/retry`, { method: "POST" }),
     coverage: () => api<{ regions: { code: string | null; name: string; bodies: number; ward_offices: number;
       districts: number; posts: number; verified: number; demo: number; oldest_verification: string | null }[];
@@ -407,12 +443,15 @@ export const Api = {
   agentConfig: () => api<AgentConfig>("/api/agent/config"),
   turn: (b: { text: string; language: Lang; session: AgentSession; location?: { lat: number; lng: number } | null; photo_url?: string | null }) =>
     api<TurnResult>("/api/agent/turn", { method: "POST", json: b }),
-  stt: (audio: Blob, language: Lang, provider: string) => {
+  stt: (audio: Blob, language: Lang, provider: string, timeoutMs = 30_000) => {
     const fd = new FormData();
     fd.append("audio", audio, "speech.wav");
     fd.append("language", language);
     fd.append("provider", provider);
-    return api<{ text: string }>("/api/agent/stt", { method: "POST", body: fd });
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+    return api<{ text: string; provider: string }>("/api/agent/stt", { method: "POST", body: fd, signal: ctrl.signal })
+      .finally(() => window.clearTimeout(timer));
   },
   tts: (text: string, language: Lang, provider: string) =>
     api<Blob>("/api/agent/tts", { method: "POST", json: { text, language, provider } }),
@@ -488,13 +527,20 @@ export interface DonationReceipt {
   org: FundsOrg;
 }
 
+export interface LedgerDonation { receipt_number: string; date: string; amount: number; name: string | null }
+export interface LedgerSpending {
+  id: number; date: string; category: string; description: string; payee: string; amount: number;
+  proof_url: string | null; voided: boolean; void_reason: string | null;
+}
+
 export interface Ledger {
-  totals: { received: number; spent: number; balance: number; donations: number; donors: number };
+  totals: { received: number; spent: number; balance: number; donations: number; donors: number; expenses: number };
   months: { month: string; received: number; spent: number; donations: number }[];
   spent_by_category: { category: string; amount: number }[];
-  donations: { receipt_number: string; date: string; amount: number; name: string | null }[];
-  spending: { id: number; date: string; category: string; description: string; payee: string; amount: number;
-    proof_url: string | null; voided: boolean; void_reason: string | null }[];
+  donations: LedgerDonation[];
+  donations_next_cursor: string | null;
+  spending: LedgerSpending[];
+  spending_next_cursor: string | null;
   updated_at: string;
   mode: PaymentMode;
   org: FundsOrg;
@@ -509,8 +555,13 @@ export const Funds = {
   demoPay: (id: string) => api<DonationReceipt>(`/api/funds/donations/${id}/demo-pay`, { method: "POST" }),
   receipt: (id: string) => api<DonationReceipt>(`/api/funds/donations/${id}`),
   ledger: () => api<Ledger>("/api/funds/ledger"),
-  adminDonations: () => api<{ id: string; receipt_number: string; created_at: string; amount: number; status: string;
-    name: string; email: string; method: string | null; failure_reason: string | null }[]>("/api/funds/admin/donations"),
+  ledgerDonations: (cursor: string) =>
+    api<Page<LedgerDonation>>(`/api/funds/ledger/donations?cursor=${encodeURIComponent(cursor)}`),
+  ledgerSpending: (cursor: string) =>
+    api<Page<LedgerSpending>>(`/api/funds/ledger/spending?cursor=${encodeURIComponent(cursor)}`),
+  adminDonations: (cursor?: string | null) => api<Page<{ id: string; receipt_number: string; created_at: string; amount: number; status: string;
+    name: string; email: string; method: string | null; failure_reason: string | null }>>(
+    `/api/funds/admin/donations${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`),
   adminSummary: () => api<{ provider: string; mode: PaymentMode; webhooks: boolean; categories: string[] }>(
     "/api/funds/admin/summary"),
   addSpending: (b: { spent_on: string; category: string; description: string; payee: string; amount_rupees: number;
@@ -523,7 +574,5 @@ export const inr = (n: number) =>
   `₹${n.toLocaleString("en-IN", { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 })}`;
 
 /** Shown on every money page unless real payments are on. */
-export const PAYMENT_MODE_NOTE: Record<Exclude<PaymentMode, "live">, string> = {
-  demo: "Demo mode: payments are simulated and no money moves. Figures here are demo data.",
-  test: "Test mode: payments run through Razorpay's test system and no money moves. Figures here are test data.",
-};
+/** Catalogue keys for the "no real money" banner (see i18n). */
+export const PAYMENT_MODE_NOTE = { demo: "modeDemo", test: "modeTest" } as const;

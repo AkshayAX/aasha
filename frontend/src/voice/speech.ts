@@ -9,11 +9,22 @@ export interface Recognizer {
   abort(): void;
 }
 
+/** Why speech input failed; the screen shows each in the user's language. */
+export type SpeechErrorCode = "micDenied" | "noSpeech" | "unsupported" | "network" | "busy" | "failed";
+
+export class SpeechError extends Error {
+  constructor(public code: SpeechErrorCode, detail?: string) {
+    super(detail || code);
+  }
+}
+
 export interface RecognizerEvents {
   onPartial: (text: string) => void;
   onFinal: (text: string) => void;
-  onError: (message: string) => void;
+  onError: (code: SpeechErrorCode) => void;
   onEnd: () => void;
+  /** Server engine only: recording finished and the audio is being transcribed. */
+  onTranscribing?: () => void;
 }
 
 type SpeechRecognitionCtor = new () => {
@@ -34,7 +45,27 @@ function getSpeechRecognition(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition || w.webkitSpeechRecognition || null;
 }
 
+/** Safari on macOS and every browser on iPhone/iPad (they all run Apple's WebKit). */
+export function isAppleWebKit(): boolean {
+  const iPadOS = navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  return navigator.vendor === "Apple Computer, Inc." || /iPad|iPhone|iPod/.test(navigator.userAgent) || iPadOS;
+}
+
 export const browserSttSupported = () => getSpeechRecognition() !== null;
+
+/**
+ * The browser's own recognition is free and streams words as you speak, but it is only dependable in
+ * Chromium browsers. On Apple WebKit it is missing, tied to Siri settings, or absent in installed apps,
+ * and Firefox has none, so "automatic" uses the server engine there.
+ */
+export const browserSttReliable = () => browserSttSupported() && !isAppleWebKit();
+
+/** Resolve the user's choice ("auto" or empty = automatic) to a concrete engine. */
+export function resolveSttEngine(choice: string, options: string[], server: string | null): string {
+  if (choice && choice !== "auto" && options.includes(choice)) return choice;
+  if (browserSttReliable() || !server) return "browser";
+  return server;
+}
 
 class BrowserRecognizer implements Recognizer {
   private rec: InstanceType<SpeechRecognitionCtor> | null = null;
@@ -43,7 +74,7 @@ class BrowserRecognizer implements Recognizer {
 
   async start() {
     const Ctor = getSpeechRecognition();
-    if (!Ctor) throw new Error("This browser has no built-in speech recognition. Use Chrome/Edge, type instead, or pick a server voice engine in Profile.");
+    if (!Ctor) throw new SpeechError("unsupported");
     const rec = new Ctor();
     rec.lang = bcp47(this.lang);
     rec.interimResults = true;
@@ -61,12 +92,14 @@ class BrowserRecognizer implements Recognizer {
     };
     rec.onerror = (e) => {
       if (e.error === "no-speech" || e.error === "aborted") return;
-      const msg: Record<string, string> = {
-        "not-allowed": "Microphone permission denied.",
-        network: "Browser speech service unreachable (it needs internet).",
-        "language-not-supported": "This browser can't recognise this language. Try Chrome or a server voice engine.",
+      const codes: Record<string, SpeechErrorCode> = {
+        "not-allowed": "micDenied",
+        "service-not-allowed": "micDenied",
+        network: "network",
+        "language-not-supported": "unsupported",
+        "audio-capture": "unsupported",
       };
-      this.ev.onError(msg[e.error] || `Speech error: ${e.error}`);
+      this.ev.onError(codes[e.error] || "failed");
     };
     rec.onend = () => {
       const t = this.finalText.trim();
@@ -85,38 +118,122 @@ class BrowserRecognizer implements Recognizer {
   }
 }
 
-// Records with MediaRecorder, converts to 16 kHz mono WAV (accepted by every STT vendor), uploads.
+// Recording limits for the server engine. The server enforces the same duration cap.
+const MAX_RECORDING_MS = 60_000;
+const NO_SPEECH_TIMEOUT_MS = 8_000;
+const END_OF_SPEECH_SILENCE_MS = 1_500;
+const UPLOAD_TIMEOUT_MS = 30_000;
+
+function pickRecorderMime(): string | undefined {
+  const preferred = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus", "audio/webm"];
+  return preferred.find((m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported?.(m));
+}
+
+/**
+ * Records with MediaRecorder (Opus on Chromium/Firefox, AAC on Safari), stops by itself after a pause,
+ * converts to 16 kHz mono WAV (accepted by every STT vendor, ~32 KB/s) and uploads it.
+ */
 class ServerRecognizer implements Recognizer {
   private recorder: MediaRecorder | null = null;
   private chunks: Blob[] = [];
   private aborted = false;
+  private heardSpeech = false;
+  private cleanup: (() => void) | null = null;
   constructor(private lang: Lang, private provider: string, private ev: RecognizerEvents) {}
 
   async start() {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new SpeechError("unsupported");
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    } catch (err) {
+      const name = (err as DOMException).name;
+      throw new SpeechError(name === "NotAllowedError" || name === "SecurityError" ? "micDenied" : "unsupported");
+    }
     this.chunks = [];
     this.aborted = false;
-    const rec = new MediaRecorder(stream);
+    this.heardSpeech = false;
+    const mimeType = pickRecorderMime();
+    const rec = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     rec.ondataavailable = (e) => e.data.size && this.chunks.push(e.data);
-    rec.onstop = async () => {
+    const stopVad = this.watchLevel(stream);
+    const hardCap = window.setTimeout(() => this.stop(), MAX_RECORDING_MS);
+    this.cleanup = () => {
+      window.clearTimeout(hardCap);
+      stopVad();
       stream.getTracks().forEach((t) => t.stop());
-      if (this.aborted) return this.ev.onEnd();
-      try {
-        this.ev.onPartial("…");
-        const wav = await toWav16k(new Blob(this.chunks, { type: rec.mimeType }));
-        const { text } = await Api.stt(wav, this.lang, this.provider);
-        if (text) this.ev.onFinal(text);
-        else this.ev.onError("Didn't catch that. Please try again.");
-      } catch (err) {
-        this.ev.onError((err as Error).message);
-      } finally {
-        this.ev.onEnd();
-      }
     };
+    rec.onstop = () => void this.finish(rec.mimeType);
     this.recorder = rec;
-    rec.start();
+    rec.start(250);
     this.ev.onPartial("…");
   }
+
+  /** Simple voice-activity detection: calibrate to the room, then stop after a pause in speech. */
+  private watchLevel(stream: MediaStream): () => void {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new Ctx();
+    void ctx.resume();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    ctx.createMediaStreamSource(stream).connect(analyser);
+    const buf = new Float32Array(analyser.fftSize);
+    const started = performance.now();
+    let floor = 0;
+    let loud = 0;
+    let lastVoice = 0;
+    const timer = window.setInterval(() => {
+      analyser.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      const rms = Math.sqrt(sum / buf.length);
+      const now = performance.now();
+      if (now - started < 300) {
+        floor = Math.max(floor, rms);
+        return;
+      }
+      const threshold = Math.max(floor * 3, 0.02);
+      if (rms > threshold) {
+        loud += 1;
+        lastVoice = now;
+        if (loud >= 3) this.heardSpeech = true;
+      } else {
+        loud = 0;
+      }
+      if (this.heardSpeech && now - lastVoice > END_OF_SPEECH_SILENCE_MS) this.stop();
+      else if (!this.heardSpeech && now - started > NO_SPEECH_TIMEOUT_MS) this.stop();
+    }, 50);
+    return () => {
+      window.clearInterval(timer);
+      ctx.close().catch(() => undefined);
+    };
+  }
+
+  private async finish(mime: string) {
+    this.cleanup?.();
+    this.cleanup = null;
+    if (this.aborted) return this.ev.onEnd();
+    if (!this.heardSpeech) {
+      this.ev.onError("noSpeech");
+      return this.ev.onEnd();
+    }
+    try {
+      this.ev.onTranscribing?.();
+      const wav = await toWav16k(new Blob(this.chunks, { type: mime }));
+      const { text } = await Api.stt(wav, this.lang, this.provider, UPLOAD_TIMEOUT_MS);
+      if (text) this.ev.onFinal(text);
+      else this.ev.onError("noSpeech");
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status === 429) this.ev.onError("busy");
+      else if (status === 422) this.ev.onError("noSpeech");
+      else if (!status || (err as Error).name === "AbortError") this.ev.onError("network");
+      else this.ev.onError("failed");
+    } finally {
+      this.ev.onEnd();
+    }
+  }
+
   stop() {
     if (this.recorder?.state === "recording") this.recorder.stop();
   }
@@ -157,6 +274,47 @@ async function toWav16k(blob: Blob): Promise<Blob> {
 // Every speak()/stopSpeaking() bumps `generation`, so anything still in flight from an older
 // reply (a server TTS download, queued sentences) knows it has been interrupted and stays silent.
 let currentAudio: HTMLAudioElement | null = null;
+
+// iPhone/iPad (and Safari) only let a page play sound that a tap started. Replies are spoken after a
+// network round-trip, outside any tap, so the first tap anywhere "unlocks" one shared <audio> element
+// and the speech synthesiser; every later reply reuses them.
+const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+let player: HTMLAudioElement | null = null;
+let unlocked = false;
+
+function sharedPlayer(): HTMLAudioElement {
+  if (!player) {
+    player = new Audio();
+    player.preload = "auto";
+  }
+  return player;
+}
+
+function unlockAudio() {
+  if (unlocked) return;
+  unlocked = true;
+  const p = sharedPlayer();
+  p.src = SILENT_WAV;
+  p.play().catch(() => { unlocked = false; });
+  const synth = window.speechSynthesis;
+  if (synth) {
+    const u = new SpeechSynthesisUtterance(" ");
+    u.volume = 0;
+    synth.speak(u);
+  }
+}
+
+if (typeof window !== "undefined") {
+  const onFirstTap = () => {
+    unlockAudio();
+    if (unlocked) {
+      window.removeEventListener("pointerdown", onFirstTap, true);
+      window.removeEventListener("keydown", onFirstTap, true);
+    }
+  };
+  window.addEventListener("pointerdown", onFirstTap, true);
+  window.addEventListener("keydown", onFirstTap, true);
+}
 let generation = 0;
 let speaking = false;
 const listeners = new Set<(speaking: boolean) => void>();
@@ -182,7 +340,7 @@ export function stopSpeaking() {
   window.speechSynthesis?.cancel();
   if (currentAudio) {
     currentAudio.pause();
-    currentAudio.src = "";
+    currentAudio.removeAttribute("src");
   }
   currentAudio = null;
   setSpeaking(false);
@@ -290,7 +448,9 @@ export async function speak(text: string, lang: Lang, provider: string): Promise
     try {
       const blob = await Api.tts(text, lang, provider);
       if (gen !== generation) return; // interrupted while downloading
-      const audio = new Audio(URL.createObjectURL(blob));
+      const audio = sharedPlayer();
+      if (audio.src.startsWith("blob:")) URL.revokeObjectURL(audio.src);
+      audio.src = URL.createObjectURL(blob);
       currentAudio = audio;
       audio.onended = audio.onerror = () => gen === generation && setSpeaking(false);
       await audio.play();

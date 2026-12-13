@@ -6,6 +6,7 @@ import DigestAdmin from "../components/DigestAdmin";
 import FundsAdmin from "../components/FundsAdmin";
 import { Icon } from "../components/icons";
 import { useApp } from "../state/AppContext";
+import { usePaged } from "../state/usePaged";
 
 type Coverage = Awaited<ReturnType<typeof Api.admin.coverage>>;
 
@@ -14,13 +15,14 @@ export default function Admin() {
   const { user } = useApp();
   const [files, setFiles] = useState<FileSpec[] | null>(null);
   const [coverage, setCoverage] = useState<Coverage | null>(null);
-  const [imports, setImports] = useState<DirectoryImport[]>([]);
+  const importList = usePaged<DirectoryImport>((cursor) => Api.admin.imports(cursor), []);
+  const imports = importList.items ?? [];
   const [error, setError] = useState("");
 
   const refresh = useCallback(() => {
     Api.admin.coverage().then(setCoverage).catch(() => {});
-    Api.admin.imports().then(setImports).catch((e) => setError(e.message));
-  }, []);
+    void importList.reload();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     Api.admin.files().then(setFiles).catch((e) => setError(e.message));
     refresh();
@@ -94,6 +96,11 @@ export default function Admin() {
           ))}
         </tbody>
       </table>
+      {importList.hasMore && (
+        <button className="btn ghost small load-more" onClick={importList.loadMore} disabled={importList.loading}>
+          {importList.loading ? "Loading…" : "Load more"}
+        </button>
+      )}
     </section>
   );
 }

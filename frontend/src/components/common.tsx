@@ -2,8 +2,9 @@ import { ChangeEvent, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet } from "react-router-dom";
 import { Api, Issue } from "../api/client";
 import { useApp } from "../state/AppContext";
-import { timeAgo } from "../state/i18n";
+import { timeAgo } from "../i18n";
 import { CategoryIcon, Icon, IconName } from "./icons";
+import { AppStatus } from "../pwa";
 
 export function Layout() {
   const { t, lang, setLang, user, languages } = useApp();
@@ -20,8 +21,8 @@ export function Layout() {
           </span>
         </Link>
         <div className="topbar-right">
-          <Link to="/support" className="support-chip" title="Support Aasha: every rupee is public">
-            <Icon name="heart" size={16} /> <span>Support</span>
+          <Link to="/support" className="support-chip" title={t("supportTitle")}>
+            <Icon name="heart" size={16} /> <span>{t("support")}</span>
           </Link>
           <select className="lang-select" value={lang} onChange={(e) => setLang(e.target.value)} aria-label={t("language")}>
             {languages.map((l) => (
@@ -35,6 +36,7 @@ export function Layout() {
           )}
         </div>
       </header>
+      <AppStatus />
       <main className="content">
         <Outlet />
       </main>
@@ -180,7 +182,7 @@ export function PhotoButton({ value, onChange }: { value: string | null; onChang
       {value ? (
         <div className="photo-preview">
           <img src={value} alt={t("photoAdded")} />
-          <button className="icon-btn" onClick={() => onChange(null)} aria-label="Remove photo"><Icon name="close" size={14} /></button>
+          <button className="icon-btn" onClick={() => onChange(null)} aria-label={t("removePhoto")}><Icon name="close" size={14} /></button>
         </div>
       ) : (
         <button className="btn ghost" onClick={() => input.current?.click()} disabled={busy || !user}>
@@ -193,24 +195,25 @@ export function PhotoButton({ value, onChange }: { value: string | null; onChang
 }
 
 export function Spinner() {
-  return <span className="spinner" aria-label="Loading" />;
+  const { t } = useApp();
+  return <span className="spinner" aria-label={t("loading")} />;
 }
 
 export function ErrorNote({ error }: { error: string }) {
-  return error ? <p className="error" role="alert">{error}</p> : null;
+  // Offline, the app-wide banner already explains why requests fail (in the user's language).
+  if (!error || (typeof navigator !== "undefined" && !navigator.onLine)) return null;
+  return <p className="error" role="alert">{error}</p>;
 }
 
 /** Explains what works for the chosen language (full support vs AI-assisted). */
 export function LanguageNote() {
-  const { lang, languages, config } = useApp();
+  const { lang, languages, config, t } = useApp();
   const info = languages.find((l) => l.code === lang);
   if (!info || info.tier === "full") return null;
   const aiOn = !!config?.llm.available;
   return (
     <p className="hint small">
-      {info.native}: {aiOn
-        ? "voice input works in your language and Aasha's replies are translated by AI."
-        : "voice input works in your language. Replies are in English until an AI key is configured (full offline support today: English, ಕನ್ನಡ, हिन्दी)."}
+      {t(aiOn ? "langNoteAi" : "langNoteNoAi", { language: info.native })}
     </p>
   );
 }

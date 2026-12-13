@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Api, Issue } from "../api/client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Api, Issue, MapData, MapView } from "../api/client";
 import { ErrorNote, IssueCard, useGeolocation } from "../components/common";
 import { IssuesMap } from "../components/maps";
 import { useApp } from "../state/AppContext";
@@ -9,22 +9,40 @@ export default function Explore() {
   const geo = useGeolocation();
   const [status, setStatus] = useState<"all" | "open" | "resolved">("open");
   const [category, setCategory] = useState("");
-  const [items, setItems] = useState<Issue[]>([]);
-  const [total, setTotal] = useState(0);
+  const [top, setTop] = useState<Issue[]>([]);
+  const [view, setView] = useState<MapView | null>(null);
+  const [mapData, setMapData] = useState<MapData | null>(null);
   const [error, setError] = useState("");
   const [showWards, setShowWards] = useState(true);
+  const inflight = useRef<AbortController | null>(null);
+
+  // The map asks only for what is on screen: complaints when zoomed in, per-area counts when zoomed out.
+  useEffect(() => {
+    if (!view) return;
+    inflight.current?.abort();
+    const ctrl = new AbortController();
+    inflight.current = ctrl;
+    Api.issuesMap(view, { status, category }, ctrl.signal)
+      .then((d) => { setMapData(d); setError(""); })
+      .catch((e) => !ctrl.signal.aborted && setError(e.message));
+    return () => ctrl.abort();
+  }, [view, status, category]);
 
   useEffect(() => {
-    Api.issues({ status, category, limit: 500, sort: "reporters" })
-      .then((p) => { setItems(p.items); setTotal(p.total); })
+    Api.issues({ status, category, limit: 20, sort: "reporters" })
+      .then((p) => setTop(p.items))
       .catch((e) => setError(e.message));
   }, [status, category]);
+
+  const onView = useCallback((v: MapView) => setView(v), []);
+  const pins = mapData?.kind === "issues" ? mapData.items : [];
+  const clusters = mapData?.kind === "clusters" ? mapData.items : [];
 
   return (
     <section>
       <div className="page-head">
         <h2>{t("navMap")}</h2>
-        <span className="muted small">{total} {lang === "kn" ? "ಸಮಸ್ಯೆಗಳು" : "issues"}</span>
+        <span className="muted small">{mapData ? t("issuesCount", { count: mapData.in_view }) : ""}</span>
       </div>
       <div className="filters">
         <div className="seg small">
@@ -41,15 +59,16 @@ export default function Explore() {
       <div className="map-legend small">
         <span><i className="dot open" /> {t("open")}</span>
         <span><i className="dot resolved" /> {t("resolved")}</span>
-        <span className="muted">{lang === "kn" ? "ದೊಡ್ಡ ವೃತ್ತ = ಹೆಚ್ಚು ವರದಿಗಳು" : "Bigger circle = more reporters"}</span>
+        <span className="muted">{t("biggerCircle")}</span>
         <label className="toggle">
           <input type="checkbox" checked={showWards} onChange={(e) => setShowWards(e.target.checked)} /> {t("wards")}
         </label>
       </div>
-      <IssuesMap issues={items} center={geo.pos} zoom={geo.pos ? 14 : 12} height="52vh" wards={showWards} />
-      <h3 className="eyebrow">{lang === "kn" ? "ಹೆಚ್ಚು ವರದಿಯಾದವು" : "Most reported"}</h3>
+      <IssuesMap issues={pins} clusters={clusters} onView={onView} center={geo.pos} zoom={geo.pos ? 14 : 12}
+        height="52vh" wards={showWards} />
+      <h3 className="eyebrow">{t("mostReported")}</h3>
       <div className="list">
-        {items.slice(0, 20).map((i) => <IssueCard key={i.id} issue={i} />)}
+        {top.map((i) => <IssueCard key={i.id} issue={i} />)}
       </div>
     </section>
   );

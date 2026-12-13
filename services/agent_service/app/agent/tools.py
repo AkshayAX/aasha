@@ -131,8 +131,7 @@ async def _my_issue(issues: IssueClient, code: str) -> dict | None:
     digits = "".join(ch for ch in code if ch.isdigit())
     if not digits:
         return None
-    mine = await issues.my_issues()
-    return next((i for i in mine if int(i["code"].split("-")[-1]) == int(digits)), None)
+    return await issues.my_issue_by_code(digits)
 
 
 def _pending_view(pending: dict | None) -> dict | None:
@@ -159,15 +158,15 @@ async def my_complaints(
     cat = _resolve_category(category, ctx.categories) if category else None
     if category and not cat:
         return _error(f"Unknown category '{category}'", valid=_category_ids(ctx.categories))
+    cat_id = cat["id"] if cat else None
     try:
-        items = await ctx.issues.my_issues(status=status)
-        total = len(await ctx.issues.my_issues()) if status != "all" else len(items)
+        items = await ctx.issues.my_issues(status=status, limit=15, category=cat_id)
+        total = await ctx.issues.count_mine()
+        matching = total if status == "all" and not cat_id else await ctx.issues.count_mine(status, cat_id)
     except ServiceError as exc:
         return _service_error(exc)
-    if cat:
-        items = [i for i in items if i["category_id"] == cat["id"]]
-    return _json({"ok": True, "total_reported_by_user": total, "matching": len(items),
-                  "complaints": [compact(i, ctx.language) for i in items[:15]]})
+    return _json({"ok": True, "total_reported_by_user": total, "matching": matching,
+                  "complaints": [compact(i, ctx.language) for i in items]})
 
 
 @tool

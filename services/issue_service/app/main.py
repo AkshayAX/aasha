@@ -19,6 +19,7 @@ from aasha_common.app_factory import create_app
 from aasha_common.auth import CurrentUser, optional_user, require_admin, require_user
 from aasha_common.config import BaseServiceSettings
 from aasha_common.db import Database
+from aasha_common.pagination import after, decode_cursor, page_of
 
 from . import boundaries, digest, directory, mailer, regions
 from .directory import responsible_for
@@ -27,6 +28,8 @@ from .models import Area, BoundaryDataset, Category, DigestRun, DirectoryImport,
 from .schemas import (
     AreaOut,
     CategoryOut,
+    EventOut,
+    EventPage,
     GeocodeOut,
     IssueDetailOut,
     IssueOut,
@@ -255,6 +258,20 @@ async def region_page(code: str, lang: str = Query("en", max_length=5),
                     headers={"Cache-Control": "public, max-age=60"})
 
 
+@router.get("/regions/{code}/children/{kind}")
+async def region_children(code: str, kind: Literal["states", "districts", "cities", "wards"],
+                          cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
+                          session: AsyncSession = Depends(db.session)) -> dict:
+    """Further pages of a region page's child list (most open complaints first)."""
+    region = await regions.resolve(session, code)
+    if region is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such region")
+    if kind not in regions.CHILD_KINDS.get(region.level, []):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"A {region.level} page has no {kind} list")
+    items, next_cursor, total = await regions.child_page(session, region, kind, cursor, limit)
+    return {"items": items, "next_cursor": next_cursor, "total": total}
+
+
 @router.get("/directory/coverage")
 async def directory_coverage(session: AsyncSession = Depends(db.session)) -> dict:
     """How much of the national responsible-office directory has verified contacts, per state (published for
@@ -292,10 +309,31 @@ async def upload_photo(file: UploadFile = File(...), _: CurrentUser = Depends(re
 
 
 # ---------------- issues ----------------
+ISSUE_SORTS = {
+    # sort -> (keyset columns, all descending; the unique id last breaks ties), cursor value kinds
+    "recent": ((Issue.last_reported_at, Issue.id), ("datetime", "uuid")),
+    "reporters": ((Issue.reporters_count, Issue.last_reported_at, Issue.id), ("int", "datetime", "uuid")),
+}
+
+
+def region_filter(code: str):
+    """Filter by a region page code using the indexed region columns (see regions.py for the codes)."""
+    if code == regions.INDIA:
+        return None
+    if code.startswith("W-") and code[2:].isdigit():
+        return Issue.ward_id == int(code[2:])
+    if code.startswith("IN-"):
+        return Issue.region_state == code[3:]
+    if code.startswith("DIST-"):
+        return Issue.region_district == code
+    return or_(Issue.region_body == code, Issue.region_body.like(f"{code}-%"))
+
+
 @router.get("", response_model=Page)
 async def list_issues(
     status_: Literal["open", "resolved", "withdrawn", "all"] = Query("all", alias="status"),
     category: str | None = None,
+    region: str | None = Query(None, max_length=64, description="Region code: IN-29, DIST-..., GBA-5, W-281"),
     state: str | None = None,
     district: str | None = None,
     city: str | None = None,
@@ -304,27 +342,33 @@ async def list_issues(
     mine: bool = False,
     q: str | None = Query(None, max_length=80),
     code: str | None = Query(None, max_length=20, description="Complaint code, e.g. AAS-00031 or 31"),
+    ids: str | None = Query(None, max_length=2000, description="Comma-separated issue ids (at most 50)"),
     min_lat: float | None = None, min_lng: float | None = None,
     max_lat: float | None = None, max_lng: float | None = None,
     sort: Literal["recent", "reporters"] = "recent",
-    limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = Query(None, max_length=512, description="next_cursor from the previous page"),
+    include_total: bool = Query(False, description="Also count all matches (slower; first page only)"),
     user: CurrentUser | None = Depends(optional_user),
     session: AsyncSession = Depends(db.session),
 ):
-    stmt = select(Issue).outerjoin(Area, Issue.area_id == Area.id)
+    stmt = select(Issue)
     if status_ != "all":
         stmt = stmt.where(Issue.status == status_)
     else:
         stmt = stmt.where(Issue.status != "withdrawn")
     if category:
         stmt = stmt.where(Issue.category_id == category)
-    if state:
-        stmt = stmt.where(Area.state == state)
-    if district:
-        stmt = stmt.where(Area.district == district)
-    if city:
-        stmt = stmt.where(Area.city == city)
+    if region and (cond := region_filter(region)) is not None:
+        stmt = stmt.where(cond)
+    if state or district or city:  # free-text place names (dashboard filters); region= is the indexed path
+        stmt = stmt.join(Area, Issue.area_id == Area.id)
+        if state:
+            stmt = stmt.where(Area.state == state)
+        if district:
+            stmt = stmt.where(Area.district == district)
+        if city:
+            stmt = stmt.where(Area.city == city)
     if area_id:
         stmt = stmt.where(Issue.area_id == area_id)
     if ward_id:
@@ -339,15 +383,73 @@ async def list_issues(
         if not digits:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Invalid complaint code")
         stmt = stmt.where(Issue.number == int(digits))
+    if ids:
+        try:
+            wanted = [uuid.UUID(x) for x in ids.split(",") if x.strip()]
+        except ValueError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "ids must be issue UUIDs") from exc
+        if len(wanted) > 50:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "At most 50 ids")
+        stmt = stmt.where(Issue.id.in_(wanted))
     if q:
         stmt = stmt.where(or_(Issue.title.ilike(f"%{q}%"), Issue.description.ilike(f"%{q}%")))
     if None not in (min_lat, min_lng, max_lat, max_lng):
         stmt = stmt.where(Issue.lat.between(min_lat, max_lat), Issue.lng.between(min_lng, max_lng))
-    total = await session.scalar(select(func.count()).select_from(stmt.subquery()))
-    order = (Issue.reporters_count.desc(), Issue.last_reported_at.desc()) if sort == "reporters" \
-        else (Issue.last_reported_at.desc(),)
-    rows = (await session.scalars(stmt.order_by(*order).limit(limit).offset(offset))).unique().all()
-    return Page(total=total or 0, items=[issue_out(i) for i in rows])
+
+    total = None
+    if include_total and cursor is None:
+        total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    columns, kinds = ISSUE_SORTS[sort]
+    key = decode_cursor(cursor, f"issues:{sort}", kinds)
+    if key is not None:
+        stmt = stmt.where(after(columns, key))
+    rows = (await session.scalars(stmt.order_by(*(c.desc() for c in columns)).limit(limit + 1))).unique().all()
+    items, next_cursor = page_of(rows, limit, f"issues:{sort}", lambda i: tuple(getattr(i, c.key) for c in columns))
+    return Page(items=[issue_out(i) for i in items], next_cursor=next_cursor, total=total)
+
+
+MAP_PIN_LIMIT = 500
+
+
+@router.get("/map")
+async def issues_on_map(
+    min_lat: float = Query(ge=-90, le=90), min_lng: float = Query(ge=-180, le=180),
+    max_lat: float = Query(ge=-90, le=90), max_lng: float = Query(ge=-180, le=180),
+    zoom: int = Query(ge=0, le=22),
+    status_: Literal["open", "resolved", "all"] = Query("all", alias="status"),
+    category: str | None = None,
+    session: AsyncSession = Depends(db.session),
+) -> dict:
+    """What the map shows for a viewport. Zoomed in (or few complaints in view): the complaints themselves,
+    most-reported first. Zoomed out: counts per grid cell (~64 px), so a whole state costs one small query
+    and nothing beyond the visible area is ever sent."""
+    # qualified: the complaint query eager-joins areas, which has its own lat/lng
+    where = ["issues.lat BETWEEN :min_lat AND :max_lat", "issues.lng BETWEEN :min_lng AND :max_lng",
+             "issues.status = :status" if status_ != "all" else "issues.status <> 'withdrawn'"]
+    params: dict = {"min_lat": min_lat, "max_lat": max_lat, "min_lng": min_lng, "max_lng": max_lng,
+                    "status": status_}
+    if category:
+        where.append("issues.category_id = :category")
+        params["category"] = category
+    cond = " AND ".join(where)
+    in_view = await session.scalar(text(f"SELECT count(*) FROM issues WHERE {cond}"), params) or 0
+    if zoom >= 14 or in_view <= MAP_PIN_LIMIT:
+        stmt = (select(Issue).where(text(cond))
+                .order_by(Issue.reporters_count.desc(), Issue.last_reported_at.desc(), Issue.id.desc())
+                .limit(MAP_PIN_LIMIT))
+        rows = (await session.scalars(stmt, params)).unique().all()
+        return {"kind": "issues", "in_view": in_view, "truncated": in_view > len(rows),
+                "items": [issue_out(i).model_dump(mode="json") for i in rows]}
+    cell = 360 / 2**zoom / 4  # degrees per ~64 screen pixels at this zoom
+    rows = await session.execute(text(f"""
+        SELECT count(*) AS issues, count(*) FILTER (WHERE issues.status = 'open') AS open,
+               sum(issues.reporters_count) AS reporters, avg(issues.lat) AS lat, avg(issues.lng) AS lng
+        FROM issues WHERE {cond}
+        GROUP BY floor(issues.lat / :cell), floor(issues.lng / :cell)
+        ORDER BY count(*) DESC LIMIT 2000"""), params | {"cell": cell})
+    return {"kind": "clusters", "in_view": in_view, "truncated": False,
+            "items": [{"lat": float(r.lat), "lng": float(r.lng), "issues": r.issues, "open": r.open,
+                       "reporters": int(r.reporters or 0)} for r in rows]}
 
 
 @router.get("/nearby", response_model=list[IssueOut])
@@ -407,6 +509,15 @@ async def _responsibility_out(session: AsyncSession, issue: Issue, allow_demo: b
             holder_name=s.position.holder_name if s.position.contact_status in {"verified", "demo"} else None,
             contact_status=s.position.contact_status, verified_at=s.position.verified_at,
             source_url=s.position.source_url, recipient=s is to) for s in r.chain])
+
+
+@router.get("/{issue_id}/events", response_model=EventPage)
+async def issue_events(issue_id: uuid.UUID, cursor: str | None = Query(None, max_length=512),
+                       limit: int = Query(50, ge=1, le=100), svc: IssueService = Depends(get_service)):
+    """An issue's full history, newest first, a page at a time (the detail embeds the newest page)."""
+    await svc.get_issue(issue_id)
+    items, next_cursor = await svc.events_page(issue_id, cursor, limit)
+    return EventPage(items=[EventOut.model_validate(e) for e in items], next_cursor=next_cursor)
 
 
 @router.get("/{issue_id}/responsible", response_model=ResponsibleOut)
@@ -471,11 +582,23 @@ async def directory_upload(
     return result | {"dry_run": False}
 
 
+async def _admin_page(session: AsyncSession, model, time_col, cursor: str | None, limit: int, sort: str):
+    """Newest-first keyset page over (time, id) for the admin audit lists."""
+    key = decode_cursor(cursor, sort, ("datetime", "int"))
+    stmt = select(model)
+    if key is not None:
+        stmt = stmt.where(after((time_col, model.id), key))
+    rows = (await session.scalars(stmt.order_by(time_col.desc(), model.id.desc()).limit(limit + 1))).all()
+    return page_of(rows, limit, sort, lambda r: (getattr(r, time_col.key), r.id))
+
+
 @admin.get("/directory/imports")
-async def directory_imports(session: AsyncSession = Depends(db.session)) -> list[dict]:
-    rows = await session.scalars(select(DirectoryImport).order_by(DirectoryImport.imported_at.desc()).limit(50))
-    return [{"id": r.id, "imported_at": r.imported_at, "kind": r.kind, "mode": r.mode, "actor": r.actor,
-             "filename": r.filename, "report": r.report, "has_file": r.content is not None} for r in rows]
+async def directory_imports(cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
+                            session: AsyncSession = Depends(db.session)) -> dict:
+    rows, nxt = await _admin_page(session, DirectoryImport, DirectoryImport.imported_at, cursor, limit, "imports")
+    return {"next_cursor": nxt, "items": [
+        {"id": r.id, "imported_at": r.imported_at, "kind": r.kind, "mode": r.mode, "actor": r.actor,
+         "filename": r.filename, "report": r.report, "has_file": r.content is not None} for r in rows]}
 
 
 @admin.get("/directory/imports/{import_id}/file")
@@ -554,21 +677,55 @@ async def digests_send_now(kind: DigestKind = "daily", position_code: str | None
                                           "error": m.last_error} for m in mails]}
 
 
+def _mail_out(m: OutboundMail) -> dict:
+    return {"id": m.id, "kind": m.kind, "period": m.period, "to": m.to_email, "subject": m.subject,
+            "contact_status": m.contact_status, "issues": m.issue_count, "status": m.status,
+            "attempts": m.attempts, "last_error": m.last_error, "created_at": m.created_at,
+            "sent_at": m.sent_at, "next_attempt_at": m.next_attempt_at}
+
+
+def _run_out(r: DigestRun) -> dict:
+    return {"kind": r.kind, "period": r.period, "run": r.run, "actor": r.actor, "built_at": r.built_at,
+            "mails": r.mails, "issues": r.issues, "held": r.held}
+
+
+async def _mail_page(session: AsyncSession, cursor: str | None, limit: int) -> tuple[list[dict], str | None]:
+    key = decode_cursor(cursor, "mails", ("datetime", "uuid"))
+    stmt = select(OutboundMail)
+    if key is not None:
+        stmt = stmt.where(after((OutboundMail.created_at, OutboundMail.id), key))
+    rows = (await session.scalars(stmt.order_by(OutboundMail.created_at.desc(), OutboundMail.id.desc())
+                                  .limit(limit + 1))).all()
+    items, nxt = page_of(rows, limit, "mails", lambda m: (m.created_at, m.id))
+    return [_mail_out(m) for m in items], nxt
+
+
 @admin.get("/mail/outbox")
 async def mail_outbox(session: AsyncSession = Depends(db.session)) -> dict:
-    mails = await session.scalars(select(OutboundMail).order_by(OutboundMail.created_at.desc()).limit(100))
-    runs = await session.scalars(select(DigestRun).order_by(DigestRun.built_at.desc()).limit(20))
+    """Mail settings plus the first page of mails and digest runs (more via the paged endpoints)."""
+    mails, mails_next = await _mail_page(session, None, 50)
+    runs, runs_next = await _admin_page(session, DigestRun, DigestRun.built_at, None, 20, "runs")
     return {
         "transport": settings.mail_transport,
         "auto_send": settings.digest_auto_send, "daily_at": settings.digest_daily_at,
         "monthly_day": settings.digest_monthly_day, "timezone": settings.digest_timezone,
-        "mails": [{"id": m.id, "kind": m.kind, "period": m.period, "to": m.to_email, "subject": m.subject,
-                   "contact_status": m.contact_status, "issues": m.issue_count, "status": m.status,
-                   "attempts": m.attempts, "last_error": m.last_error, "created_at": m.created_at,
-                   "sent_at": m.sent_at, "next_attempt_at": m.next_attempt_at} for m in mails],
-        "runs": [{"kind": r.kind, "period": r.period, "run": r.run, "actor": r.actor, "built_at": r.built_at,
-                  "mails": r.mails, "issues": r.issues, "held": r.held} for r in runs],
+        "mails": mails, "mails_next_cursor": mails_next,
+        "runs": [_run_out(r) for r in runs], "runs_next_cursor": runs_next,
     }
+
+
+@admin.get("/mail/outbox/mails")
+async def mail_outbox_mails(cursor: str | None = Query(None, max_length=512), limit: int = Query(50, ge=1, le=100),
+                            session: AsyncSession = Depends(db.session)) -> dict:
+    items, nxt = await _mail_page(session, cursor, limit)
+    return {"items": items, "next_cursor": nxt}
+
+
+@admin.get("/digests/runs")
+async def digest_runs(cursor: str | None = Query(None, max_length=512), limit: int = Query(20, ge=1, le=100),
+                      session: AsyncSession = Depends(db.session)) -> dict:
+    rows, nxt = await _admin_page(session, DigestRun, DigestRun.built_at, cursor, limit, "runs")
+    return {"items": [_run_out(r) for r in rows], "next_cursor": nxt}
 
 
 @admin.post("/mail/{mail_id}/retry")

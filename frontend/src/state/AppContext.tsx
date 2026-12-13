@@ -1,7 +1,9 @@
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { AgentConfig, Api, Category, Issue, Lang, tokenStore, User } from "../api/client";
-import { Key, translate } from "./i18n";
+import { Catalog, format, Key, loadCatalog, RTL, Vars } from "../i18n";
+import en from "../i18n/locales/en";
 import { LANGUAGES, LanguageInfo } from "./languages";
+import { resolveSttEngine } from "../voice/speech";
 
 interface VoicePrefs {
   stt: string;
@@ -16,8 +18,10 @@ interface AppState {
   refreshUser: () => Promise<void>;
   lang: Lang;
   setLang: (l: Lang) => void;
-  t: (k: Key) => string;
+  t: (k: Key, vars?: Vars) => string;
   voice: VoicePrefs;
+  /** The speech-input engine the user picked ("auto" = let the app choose for this device). */
+  sttChoice: string;
   setVoice: (v: Partial<VoicePrefs>) => void;
   config: AgentConfig | null;
   categories: Category[];
@@ -25,8 +29,6 @@ interface AppState {
   /** issue title in the current language: stored translation, else "<category> - <area>", else English */
   issueTitle: (i: Issue) => string;
   languages: LanguageInfo[];
-  /** pick the string for the current language from an inline {en, kn, hi...} map, falling back to English */
-  tx: (m: Partial<Record<string, string>> & { en: string }) => string;
   ready: boolean;
 }
 
@@ -41,11 +43,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [voice, setVoiceState] = useState<VoicePrefs>({ stt: saved.stt || "", tts: saved.tts || "", autoSpeak: saved.autoSpeak ?? true, bargeIn: saved.bargeIn ?? true });
   const [config, setConfig] = useState<AgentConfig | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [catalog, setCatalog] = useState<{ lang: string; messages: Catalog }>({ lang: "en", messages: en as Catalog });
 
   useEffect(() => {
     localStorage.setItem(PREFS, JSON.stringify({ lang, ...voice }));
-    document.documentElement.lang = lang;
   }, [lang, voice]);
+
+  useEffect(() => {
+    let current = true;
+    loadCatalog(lang).then((messages) => {
+      if (!current) return;
+      setCatalog({ lang, messages });
+      document.documentElement.lang = lang;
+      document.documentElement.dir = RTL.has(lang) ? "rtl" : "ltr";
+    });
+    return () => { current = false; };
+  }, [lang]);
 
   useEffect(() => {
     (async () => {
@@ -80,7 +93,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value = useMemo<AppState>(() => {
     const effectiveVoice = {
       ...voice,
-      stt: config?.stt.options.includes(voice.stt) ? voice.stt : config?.stt.default || "browser",
+      stt: resolveSttEngine(voice.stt || config?.stt.default || "auto", config?.stt.options || ["browser"], config?.stt.server ?? null),
       tts: config?.tts.options.includes(voice.tts) ? voice.tts : config?.tts.default || "browser",
     };
     return {
@@ -92,8 +105,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setLangState(l);
         if (user) Api.patchMe({ preferred_language: l }).catch(() => undefined);
       },
-      t: (k) => translate(lang, k),
+      t: (k, vars) => format(catalog.messages, catalog.lang, k, vars),
       voice: effectiveVoice,
+      sttChoice: voice.stt && config?.stt.options.includes(voice.stt) ? voice.stt : "auto",
       setVoice: (v) => setVoiceState((prev) => ({ ...prev, ...v })),
       config,
       categories,
@@ -110,15 +124,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (!spoken) return i.title;
         const area = i.area ? i.area.names?.[lang] || i.area.name : null;
         if (!area) return spoken;
-        if (lang === "kn") return `${area} ಪ್ರದೇಶದಲ್ಲಿ ${spoken}`;
-        if (lang === "hi") return `${area} में ${spoken}`;
-        return `${spoken} - ${area}`;
+        return format(catalog.messages, catalog.lang, "issueTitleInArea", { category: spoken, area });
       },
       languages: config?.languages?.length ? config.languages : LANGUAGES,
-      tx: (m) => m[lang] || m.en,
       ready,
     };
-  }, [user, setSession, lang, voice, config, categories, ready]);
+  }, [user, setSession, lang, voice, config, categories, ready, catalog]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

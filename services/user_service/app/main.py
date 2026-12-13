@@ -106,10 +106,10 @@ async def _check_limits(session: AsyncSession, phone_hash: str, ip_hash: str) ->
 
     async def count(column, value, since):
         return await session.scalar(select(func.count()).select_from(OtpSend).where(
-            column == value, OtpSend.created_at >= since, OtpSend.status.in_(["sent", "test"]))) or 0
+            column == value, OtpSend.created_at >= since, OtpSend.status == "sent")) or 0
 
     last = await session.scalar(select(func.max(OtpSend.created_at)).where(
-        OtpSend.phone_hash == phone_hash, OtpSend.status.in_(["sent", "test"])))
+        OtpSend.phone_hash == phone_hash, OtpSend.status == "sent"))
     if last and (wait := settings.otp_resend_seconds - int((now - last).total_seconds())) > 0:
         raise _too_many(f"Please wait {wait} seconds before asking for another code.", wait)
     if await count(OtpSend.phone_hash, phone_hash, now - timedelta(hours=1)) >= settings.otp_per_phone_hour:
@@ -127,9 +127,12 @@ async def _issue_challenge(session: AsyncSession, request: Request, phone: str, 
     ip_hash = otp.digest(OTP_SECRET, "ip", _client_ip(request))
     # one request per phone at a time: concurrent requests can't slip past the limits
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"otp:{phone_hash}"})
-    await _check_limits(session, phone_hash, ip_hash)
-
+    # Test numbers (demo accounts, store reviewers) send no SMS and cost nothing, so they are not limited;
+    # their logins don't count against the network's budget for real numbers either.
     test = phone in settings.test_numbers
+    if not test:
+        await _check_limits(session, phone_hash, ip_hash)
+
     code = settings.otp_test_code if test else (settings.otp_mock_code if isinstance(otp_sender, otp.MockSender)
                                                 else otp.new_code())
     try:

@@ -106,8 +106,8 @@ async def test_list_filters_mine_status_and_code(citizen, client):
     assert [i["id"] for i in mine["items"]] == [first["id"]]
     assert (await client.get("/api/issues", params={"mine": "true"})).status_code == 401
 
-    by_code = (await client.get("/api/issues", params={"code": "1"})).json()
+    by_code = (await client.get("/api/issues", params={"code": "1", "include_total": "true"})).json()
     assert by_code["total"] == 1 and by_code["items"][0]["code"] == "AAS-00001"
 
     resolved = (await client.get("/api/issues", params={"status": "resolved"})).json()
-    assert resolved["total"] == 0
+    assert resolved["items"] == [] and resolved["next_cursor"] is None and resolved["total"] is None

@@ -122,8 +122,10 @@ class RegionRef(BaseModel):
 
 
 class IssueDetailOut(IssueOut):
-    reports: list[ReportOut]
+    # newest TIMELINE_PAGE events in time order; older ones via GET /api/issues/{id}/events?cursor=...
     timeline: list[EventOut]
+    timeline_total: int
+    timeline_next_cursor: str | None = None
     me: MyParticipation | None = None
     regions: list[RegionRef] = []   # India > state > district > city > ward, for links to region pages
 
@@ -171,8 +173,15 @@ class VoteOut(BaseModel):
 
 
 class Page(BaseModel):
-    total: int
+    """Cursor page: pass next_cursor back as ?cursor= for the next page; null on the last one."""
     items: list[IssueOut]
+    next_cursor: str | None = None
+    total: int | None = None  # only with ?include_total=true
+
+
+class EventPage(BaseModel):
+    items: list[EventOut]  # newest first
+    next_cursor: str | None = None
 
 
 class GeocodeOut(BaseModel):

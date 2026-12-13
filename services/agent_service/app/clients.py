@@ -91,9 +91,25 @@ class IssueClient:
         clean = {k: v for k, v in params.items() if v is not None}
         return await self._req("GET", "/api/issues", params=clean)  # type: ignore[return-value]
 
-    async def my_issues(self, status: str = "all", limit: int = 100) -> list[dict]:
-        page = await self.list_issues(mine="true", status=status, limit=limit)
+    async def my_issues(self, status: str = "all", limit: int = 20, category: str | None = None) -> list[dict]:
+        """The user's most recent complaints (first page only)."""
+        page = await self.list_issues(mine="true", status=status, limit=limit, category=category)
         return page["items"]
+
+    async def count_mine(self, status: str = "all", category: str | None = None) -> int:
+        page = await self.list_issues(mine="true", status=status, category=category, limit=1, include_total="true")
+        return int(page.get("total") or 0)
+
+    async def mine_among(self, ids: list[str]) -> list[dict]:
+        """Which of these issues the user has reported (one query, however many complaints they have)."""
+        if not ids:
+            return []
+        page = await self.list_issues(mine="true", ids=",".join(ids[:50]), limit=50)
+        return page["items"]
+
+    async def my_issue_by_code(self, code: str) -> dict | None:
+        page = await self.list_issues(mine="true", code=code, limit=1)
+        return page["items"][0] if page["items"] else None
 
     async def by_code(self, code: str) -> dict | None:
         page = await self.list_issues(code=code, limit=1)

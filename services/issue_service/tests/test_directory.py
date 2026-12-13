@@ -336,7 +336,7 @@ async def test_admin_sees_formats_exports_uploads_and_history(tmp_path, client, 
                                  files=files_, headers=admin)).json()
     assert applied["applied"] is True
 
-    history = (await client.get("/api/issues/admin/directory/imports", headers=admin)).json()
+    history = (await client.get("/api/issues/admin/directory/imports", headers=admin)).json()["items"]
     assert history[0]["kind"] == "contacts" and history[0]["actor"] == "admin_kavya" and history[0]["has_file"]
     original = await client.get(f"/api/issues/admin/directory/imports/{history[0]['id']}/file", headers=admin)
     assert "R. Real" in original.text

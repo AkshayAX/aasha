@@ -15,7 +15,9 @@ from .seed_data import (
     AREA_NAMES,
     AREAS,
     CATEGORIES,
+    CATEGORY_NAMES_MORE,
     CATEGORY_SPOKEN,
+    CATEGORY_SPOKEN_MORE,
     DEMO_ISSUES,
 )
 from .service import IssueService, utcnow
@@ -26,10 +28,11 @@ log = logging.getLogger(__name__)
 async def seed_reference(session: AsyncSession) -> None:
     for order, (cid, names, icon, dept, radius, window, delete_h, kws) in enumerate(CATEGORIES):
         cat = await session.get(Category, cid) or Category(id=cid)
-        cat.name_en, cat.names, cat.icon, cat.department = names["en"], names, icon, dept
+        all_names = names | CATEGORY_NAMES_MORE.get(cid, {})
+        cat.name_en, cat.names, cat.icon, cat.department = names["en"], all_names, icon, dept
         cat.dedup_radius_m, cat.dedup_window_days, cat.deletion_window_hours = radius, window, delete_h
         cat.keywords, cat.sort_order = kws, order
-        cat.spoken = CATEGORY_SPOKEN.get(cid)
+        cat.spoken = (CATEGORY_SPOKEN.get(cid) or {}) | CATEGORY_SPOKEN_MORE.get(cid, {})
         session.add(cat)
 
     if not await session.scalar(select(func.count()).select_from(Area)):

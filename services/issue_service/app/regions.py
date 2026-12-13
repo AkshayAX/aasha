@@ -13,6 +13,8 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aasha_common.pagination import decode_cursor, page_of
+
 from .boundaries import LGD_STATES
 from .directory import district_agency_code, state_code_for
 from .models import Agency, Area, Ward
@@ -219,40 +221,60 @@ def _child(code: str, level: str, name: str, row) -> dict:
             "oldest_open_days": row.oldest_open_days}
 
 
-async def children(session: AsyncSession, r: Region) -> dict[str, list[dict]]:
-    """The regions one level down that have complaints, most open first."""
-    where, p = r.filter_sql, r.params
-    out: dict[str, list[dict]] = {}
+CHILD_PAGE = 50
+# kind of child list -> the issues column it groups by; which kinds each level shows
+CHILD_COLUMNS = {"states": "i.region_state", "districts": "i.region_district", "cities": "i.region_body",
+                 "wards": "i.ward_id"}
+CHILD_KINDS = {"country": ["states"], "state": ["districts", "cities"], "district": ["cities"],
+               "authority": ["cities"], "city": ["wards"]}
 
-    async def grouped(column: str) -> list:
-        return list(await session.execute(text(f"""
-            SELECT {column} AS key, {_CHILD_STATS} FROM issues i
-            WHERE {where} AND i.status <> 'withdrawn' AND {column} IS NOT NULL
-            GROUP BY {column} ORDER BY count(*) FILTER (WHERE i.status = 'open') DESC, count(*) DESC
-            LIMIT 200"""), p))
 
-    async def names(codes: list[str]) -> dict[str, Agency]:
-        return {a.code: a for a in await session.scalars(select(Agency).where(Agency.code.in_(codes)))}
+async def child_page(session: AsyncSession, r: Region, kind: str, cursor: str | None,
+                     limit: int = CHILD_PAGE) -> tuple[list[dict], str | None, int | None]:
+    """One page of the regions one level down that have complaints, most open first.
 
-    if r.level == "country":
-        out["states"] = [_child(f"IN-{row.key}", "state", LGD_STATES.get(row.key, row.key), row)
-                         for row in await grouped("i.region_state")]
-    if r.level in ("state",):
-        rows = await grouped("i.region_district")
-        agencies = await names([row.key for row in rows])
-        out["districts"] = [_child(row.key, "district", _district_name(agencies[row.key].name)
-                                   if row.key in agencies else row.key, row) for row in rows]
-    if r.level in ("state", "district", "authority"):
-        rows = await grouped("i.region_body")
-        agencies = await names([row.key for row in rows])
-        out["cities"] = [_child(row.key, "city", agencies[row.key].name if row.key in agencies else row.key, row)
-                         for row in rows]
-    if r.level == "city":
-        rows = await grouped("i.ward_id")
-        wards = {w.id: w for w in await session.scalars(select(Ward).where(Ward.id.in_([row.key for row in rows])))}
-        out["wards"] = [_child(f"W-{row.key}", "ward", f"Ward {wards[row.key].number}"
-                               + (f" · {wards[row.key].name}" if wards[row.key].name != wards[row.key].number
-                                  else ""), row) for row in rows if row.key in wards]
+    Ranked by (open, total, code) with a keyset cursor on that ranking, so a city with 250 wards pages through
+    all of them. The total number of child regions is counted only for the first page."""
+    column = CHILD_COLUMNS[kind]
+    params = dict(r.params) | {"limit": limit + 1}
+    key = decode_cursor(cursor, f"children:{kind}", ("int", "int", "str"))
+    after_sql = ""
+    if key is not None:
+        after_sql = "WHERE (g.open, g.n, g.key) < (:c_open, :c_n, :c_key)"
+        params |= {"c_open": key[0], "c_n": key[1], "c_key": key[2]}
+    base = f"FROM issues i WHERE {r.filter_sql} AND i.status <> 'withdrawn' AND {column} IS NOT NULL"
+    rows = list(await session.execute(text(f"""
+        SELECT * FROM (SELECT {column}::text AS key, count(*) AS n, {_CHILD_STATS} {base} GROUP BY {column}) g
+        {after_sql} ORDER BY g.open DESC, g.n DESC, g.key DESC LIMIT :limit"""), params))
+    page, nxt = page_of(rows, limit, f"children:{kind}", lambda row: (row.open, row.n, row.key))
+    total = None if cursor else await session.scalar(text(f"SELECT count(DISTINCT {column}) {base}"), r.params)
+
+    if kind == "states":
+        return [_child(f"IN-{row.key}", "state", LGD_STATES.get(row.key, row.key), row) for row in page], nxt, total
+    if kind == "wards":
+        ids = [int(row.key) for row in page]
+        wards = {w.id: w for w in await session.scalars(select(Ward).where(Ward.id.in_(ids)))}
+        items = []
+        for row in page:
+            w = wards.get(int(row.key))
+            if w:
+                items.append(_child(f"W-{w.id}", "ward", f"Ward {w.number}" + (f" · {w.name}" if w.name != w.number
+                                                                                  else ""), row))
+        return items, nxt, total
+    agencies = {a.code: a for a in await session.scalars(select(Agency).where(Agency.code.in_([r.key for r in page])))}
+    if kind == "districts":
+        return [_child(row.key, "district", _district_name(agencies[row.key].name) if row.key in agencies
+                       else row.key, row) for row in page], nxt, total
+    return [_child(row.key, "city", agencies[row.key].name if row.key in agencies else row.key, row)
+            for row in page], nxt, total
+
+
+async def children(session: AsyncSession, r: Region) -> dict[str, dict]:
+    """First page of each child list for a region page: {kind: {items, next_cursor, total}}."""
+    out: dict[str, dict] = {}
+    for kind in CHILD_KINDS.get(r.level, []):
+        items, nxt, total = await child_page(session, r, kind, None)
+        out[kind] = {"items": items, "next_cursor": nxt, "total": total}
     return out
 
 

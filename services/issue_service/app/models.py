@@ -229,6 +229,10 @@ class Issue(Base):
         Index("ix_issues_region_state", "region_state", "status"),
         Index("ix_issues_region_district", "region_district", "status"),
         Index("ix_issues_region_body", "region_body", "status"),
+        # keyset pagination of the complaint feed (see aasha_common.pagination)
+        Index("ix_issues_feed_recent", "status", "last_reported_at", "id"),
+        Index("ix_issues_feed_reporters", "status", "reporters_count", "last_reported_at", "id"),
+        Index("ix_issues_lat_lng", "lat", "lng"),  # map viewport (/api/issues/map)
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -309,6 +313,7 @@ class IssueEvent(Base):
     """Timeline: reported, merged, voted_*, status_resolved, status_reopened, report_withdrawn..."""
 
     __tablename__ = "issue_events"
+    __table_args__ = (Index("ix_issue_events_issue_time", "issue_id", "created_at", "id"),)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     issue_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("issues.id", ondelete="CASCADE"), index=True)
@@ -323,7 +328,8 @@ class OutboundMail(Base):
     """Transactional outbox for mail. A digest is rendered once and stored here, so retries resend exactly the
     same message; `idempotency_key` (kind:period:post) makes re-running a schedule harmless."""
     __tablename__ = "outbound_mails"
-    __table_args__ = (Index("ix_outbound_mails_due", "status", "next_attempt_at"),)
+    __table_args__ = (Index("ix_outbound_mails_due", "status", "next_attempt_at"),
+                      Index("ix_outbound_mails_created", "created_at", "id"))
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     idempotency_key: Mapped[str] = mapped_column(String(200), unique=True)

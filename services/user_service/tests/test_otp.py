@@ -101,6 +101,23 @@ async def test_test_numbers_get_the_fixed_code_and_no_sms(client, sms, monkeypat
     assert ok.status_code == 200
 
 
+async def test_test_numbers_are_never_rate_limited(client, sms, monkeypatch):
+    monkeypatch.setattr(main.settings, "otp_test_numbers", "+919876543210")
+    monkeypatch.setattr(main.settings, "otp_resend_seconds", 30)
+    await _register(client)
+    signed_up = await client.post("/api/users/auth/verify", json={"phone": "9876543210", "code": "123456"})
+    assert signed_up.status_code == 200
+    for _ in range(main.settings.otp_per_ip_hour + 5):  # past every per-phone and per-network cap
+        r = await client.post("/api/users/auth/login", json={"phone": "9876543210"})
+        assert r.status_code == 200, r.text
+    ok = await client.post("/api/users/auth/verify", json={"phone": "9876543210", "code": "123456"})
+    assert ok.status_code == 200 and sms.sent == []
+    # demo logins don't use up the network's budget for real numbers
+    real = await client.post("/api/users/auth/register", json={"phone": "9123456780", "real_name": "Asha K",
+                                                              "nickname": "asha_k", "preferred_language": "en"})
+    assert real.status_code == 200, real.text
+
+
 def test_fake_providers_are_refused_outside_development():
     with pytest.raises(RuntimeError, match="outside development"):
         otp.build_sender("mock", is_dev=False, region="ap-south-1", sender_id="AASHA", entity_id=None,

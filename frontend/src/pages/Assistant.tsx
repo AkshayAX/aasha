@@ -1,11 +1,23 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { AgentSession, Api, Draft, Issue, Lang } from "../api/client";
+import { AgentSession, Api, Draft, Issue } from "../api/client";
 import { ErrorNote, IssueCard, LanguageNote, PhotoButton, Spinner, useGeolocation } from "../components/common";
 import { Icon } from "../components/icons";
 import { LocationPicker } from "../components/maps";
 import { useApp } from "../state/AppContext";
-import { createRecognizer, onSpeakingChange, Recognizer, speak, stopSpeaking, watchForBargeIn } from "../voice/speech";
+import {
+  createRecognizer, onSpeakingChange, Recognizer, speak, SpeechError, SpeechErrorCode, stopSpeaking, watchForBargeIn,
+} from "../voice/speech";
+import type { Key } from "../i18n";
+
+const SPEECH_ERROR: Record<SpeechErrorCode, Key> = {
+  micDenied: "sttMicDenied",
+  noSpeech: "sttNoSpeech",
+  unsupported: "sttUnsupported",
+  network: "sttNetwork",
+  busy: "sttBusy",
+  failed: "sttFailed",
+};
 
 interface Msg {
   role: "user" | "aasha";
@@ -13,16 +25,13 @@ interface Msg {
   issues?: Issue[];
   created?: Issue;
   engine?: string;
+  greeting?: boolean; // rendered from the current language, so it follows a late-loading catalogue
 }
 
-const EXAMPLES: Record<Lang, string[]> = {
-  en: ["There's a big pothole near the bus stop, it's dangerous", "Show my complaints", "My garbage complaint is resolved"],
-  kn: ["ಬಸ್ ನಿಲ್ದಾಣದ ಹತ್ತಿರ ದೊಡ್ಡ ಗುಂಡಿ ಇದೆ", "ನನ್ನ ದೂರುಗಳನ್ನು ತೋರಿಸಿ", "ನನ್ನ ಕಸದ ದೂರು ಪರಿಹಾರವಾಗಿದೆ"],
-  hi: ["बस स्टॉप के पास बड़ा गड्ढा है, बहुत खतरनाक है", "मेरी शिकायतें दिखाओ", "मेरी कचरे की शिकायत हल हो गई"],
-};
+const EXAMPLES = ["example1", "example2", "example3"] as const;
 
 export default function Assistant() {
-  const { t, lang, voice, user, tx } = useApp();
+  const { t, lang, voice, user, config, languages } = useApp();
   const geo = useGeolocation();
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [session, setSession] = useState<AgentSession>({ stage: "idle" });
@@ -35,17 +44,54 @@ export default function Assistant() {
   const [typed, setTyped] = useState("");
   const [error, setError] = useState("");
   const rec = useRef<Recognizer | null>(null);
-  const logEnd = useRef<HTMLDivElement>(null);
+  const chatRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
   useEffect(() => {
-    setMsgs([{ role: "aasha", text: t("greet") }]);
+    setMsgs([{ role: "aasha", text: "", greeting: true }]);
   }, [lang]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Stick to the bottom like a chat app. The newest message must end above the pinned mic bar, so the
+  // page scrolls to its very end (not just the last message to the window edge, which the bar covers).
+  // Replies keep growing after they render (complaint cards, the draft's map, photos), so a resize
+  // observer keeps following them - unless the user has scrolled up to read, then they're left alone.
+  const pinned = useRef(true);
+  const programmaticUntil = useRef(0);
+  const scrollToEnd = useCallback(() => {
+    const el = document.scrollingElement;
+    if (!el) return;
+    programmaticUntil.current = performance.now() + 300;
+    window.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+  }, []);
+
   useEffect(() => {
-    logEnd.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [msgs, partial, session.stage]);
+    const onScroll = () => {
+      if (performance.now() < programmaticUntil.current) return; // our own scroll, not the user's
+      const el = document.scrollingElement!;
+      pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop < 120;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useEffect(() => {
+    const chat = chatRef.current;
+    if (!chat || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => pinned.current && scrollToEnd());
+    ro.observe(chat);
+    return () => ro.disconnect();
+  }, [scrollToEnd]);
+
+  // A new message or step is the user's own action: always bring it into view.
+  useEffect(() => {
+    pinned.current = true;
+    scrollToEnd();
+  }, [msgs.length, session.stage, busy, scrollToEnd]);
+
+  useEffect(() => {
+    if (partial && pinned.current) scrollToEnd();
+  }, [partial, scrollToEnd]);
   useEffect(() => () => {
     rec.current?.abort();
     stopSpeaking();
@@ -99,7 +145,8 @@ export default function Assistant() {
     const r = createRecognizer(voice.stt, lang, {
       onPartial: setPartial,
       onFinal: (text) => send(text),
-      onError: setError,
+      onError: (code) => setError(t(SPEECH_ERROR[code])),
+      onTranscribing: () => setPartial(t("sttTranscribing")),
       onEnd: () => {
         setListening(false);
         setPartial("");
@@ -110,7 +157,7 @@ export default function Assistant() {
       rec.current = r;
       setListening(true);
     } catch (e) {
-      setError((e as Error).message);
+      setError(e instanceof SpeechError ? t(SPEECH_ERROR[e.code]) : t("sttFailed"));
     }
   };
 
@@ -140,8 +187,11 @@ export default function Assistant() {
     setTyped("");
   };
 
-  const yesWord = tx({ en: "Yes, confirm", kn: "ಹೌದು", hi: "हाँ, पुष्टि करें" });
-  const noWord = tx({ en: "No, cancel", kn: "ಬೇಡ", hi: "नहीं, रद्द करें" });
+  // The buttons send a reply to the assistant: in the user's language when it can understand it (built-in
+  // languages, or any language with AI on), else in English so confirming still works offline.
+  const understood = !!config?.llm.available || languages.find((l) => l.code === lang)?.tier === "full";
+  const yesWord = understood ? t("yesConfirm") : "Yes, confirm";
+  const noWord = understood ? t("noCancel") : "No, cancel";
 
   return (
     <section className="assistant">
@@ -149,7 +199,7 @@ export default function Assistant() {
         <div className="banner">
           <Icon name="lock" size={18} />
           <span>
-            {tx({ en: "Log in to post complaints under your nickname.", kn: "ದೂರು ಪೋಸ್ಟ್ ಮಾಡಲು ಲಾಗಿನ್ ಆಗಿ.", hi: "अपने उपनाम से शिकायत दर्ज करने के लिए लॉग इन करें।" })}{" "}
+            {t("loginToPost")}{" "}
             <Link to="/login" className="with-icon">{t("login")} <Icon name="forward" size={14} /></Link>
           </span>
         </div>
@@ -164,12 +214,12 @@ export default function Assistant() {
         <PhotoButton value={photo} onChange={(url) => { setPhoto(url); if (url) updateDraft({ photo_url: url }); }} />
       </div>
 
-      <div className="chat" aria-live="polite">
+      <div className="chat" aria-live="polite" ref={chatRef}>
         {msgs.map((m, i) => (
           <div key={i} className={`bubble ${m.role}`}>
-            <p>{m.text}</p>
+            <p>{m.greeting ? t("greet") : m.text}</p>
             {m.role === "aasha" && m.text && i > 0 && (
-              <button className="speak-again" onClick={() => speak(m.text, lang, voice.tts)} aria-label="Read aloud"><Icon name="speaker" size={16} /></button>
+              <button className="speak-again" onClick={() => speak(m.text, lang, voice.tts)} aria-label={t("readAloud")}><Icon name="speaker" size={16} /></button>
             )}
             {m.created && (
               <div className="created">
@@ -192,8 +242,8 @@ export default function Assistant() {
         )}
         {(session.stage === "confirm_vote" || session.stage === "confirm_action" || session.stage === "confirm_own") && (
           <div className="quick-actions">
-            <button className="btn primary" onClick={() => send(yesWord)}><Icon name="check" size={18} /> {yesWord}</button>
-            <button className="btn ghost" onClick={() => send(noWord)}>{noWord}</button>
+            <button className="btn primary" onClick={() => send(yesWord)}><Icon name="check" size={18} /> {t("yesConfirm")}</button>
+            <button className="btn ghost" onClick={() => send(noWord)}>{t("noCancel")}</button>
           </div>
         )}
         {session.stage === "choose_issue" && (
@@ -205,7 +255,6 @@ export default function Assistant() {
             ))}
           </div>
         )}
-        <div ref={logEnd} />
       </div>
 
       <ErrorNote error={error} />
@@ -213,7 +262,7 @@ export default function Assistant() {
       {session.stage === "idle" && msgs.length < 3 && (
         <div className="examples">
           <span className="muted small">{t("tryHint")}:</span>
-          {(EXAMPLES[lang] || EXAMPLES.en).map((ex) => (
+          {EXAMPLES.map((k) => t(k)).map((ex) => (
             <button key={ex} className="chip" onClick={() => send(ex)}>“{ex}”</button>
           ))}
         </div>
@@ -256,7 +305,7 @@ function DraftCard({ draft, onChange, onConfirm, onCancel, geoPos, busy }: {
   geoPos: { lat: number; lng: number } | null;
   busy: boolean;
 }) {
-  const { t, lang, categories, tx } = useApp();
+  const { t, lang, categories } = useApp();
   const loc = draft.lat != null && draft.lng != null ? { lat: draft.lat, lng: draft.lng } : geoPos;
   useEffect(() => {
     if (draft.lat == null && geoPos) onChange({ lat: geoPos.lat, lng: geoPos.lng });
@@ -281,7 +330,7 @@ function DraftCard({ draft, onChange, onConfirm, onCancel, geoPos, busy }: {
         </label>
       )}
       <label>
-        {lang === "en" ? t("title") : tx({ en: "English title (for officials)", kn: "ಇಂಗ್ಲಿಷ್ ಶೀರ್ಷಿಕೆ (ಅಧಿಕಾರಿಗಳಿಗೆ)", hi: "अंग्रेज़ी शीर्षक (अधिकारियों के लिए)" })}
+        {lang === "en" ? t("title") : t("englishTitleForOfficials")}
         <input value={draft.title} onChange={(e) => onChange({ title: e.target.value })} maxLength={160} />
       </label>
       <label>
@@ -300,9 +349,9 @@ function DraftCard({ draft, onChange, onConfirm, onCancel, geoPos, busy }: {
         <label>
           {t("severity")}
           <select value={draft.severity} onChange={(e) => onChange({ severity: e.target.value as Draft["severity"] })}>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
+            <option value="low">{t("sevLow")}</option>
+            <option value="medium">{t("sevMedium")}</option>
+            <option value="high">{t("sevHigh")}</option>
           </select>
         </label>
       </div>
@@ -317,7 +366,7 @@ function DraftCard({ draft, onChange, onConfirm, onCancel, geoPos, busy }: {
         <button className="btn ghost" onClick={onCancel} disabled={busy}>{t("cancel")}</button>
       </div>
       <p className="muted small">
-        {tx({ en: "Or just say “yes, post it” — or say what to change.", kn: "ಅಥವಾ 'ಹೌದು' ಎಂದು ಹೇಳಿ, ಅಥವಾ ಬದಲಾವಣೆಯನ್ನು ಹೇಳಿ.", hi: "या बस “हाँ, पोस्ट करो” कहें — या बताएं क्या बदलना है।" })}
+        {t("sayYesOrChange")}
       </p>
     </div>
   );

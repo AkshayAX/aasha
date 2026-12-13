@@ -81,8 +81,17 @@ class FakeIssues:
     async def my_issues(self, *args: Any, **kwargs: Any) -> list[dict]:
         return []
 
+    async def count_mine(self, *args: Any, **kwargs: Any) -> int:
+        return 0
+
+    async def mine_among(self, ids: list[str]) -> list[dict]:
+        return []
+
+    async def my_issue_by_code(self, code: str) -> dict | None:
+        return None
+
     async def list_issues(self, **kwargs: Any) -> dict:
-        return {"total": 0, "items": []}
+        return {"items": [], "next_cursor": None}
 
     async def create_report(self, payload: dict) -> dict:
         self.created.append(payload)

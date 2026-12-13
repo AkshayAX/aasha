@@ -10,6 +10,7 @@ export default function DigestAdmin() {
   const [preview, setPreview] = useState<DigestPreview | null>(null);
   const [html, setHtml] = useState<string | null>(null);
   const [box, setBox] = useState<MailBox | null>(null);
+  const [moreBusy, setMoreBusy] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -128,7 +129,7 @@ export default function DigestAdmin() {
           <table className="board">
             <thead><tr><th>Subject</th><th>Status</th><th /></tr></thead>
             <tbody>
-              {box.mails.slice(0, 30).map((m) => (
+              {box.mails.map((m) => (
                 <tr key={m.id}>
                   <td className="small">{m.subject}<div className="muted">{m.to}</div></td>
                   <td className="small">
@@ -143,6 +144,19 @@ export default function DigestAdmin() {
               ))}
             </tbody>
           </table>
+          {box.mails_next_cursor && (
+            <button className="btn ghost small load-more" disabled={moreBusy} onClick={async () => {
+              setMoreBusy(true);
+              try {
+                const p = await Api.admin.outboxMails(box.mails_next_cursor!);
+                setBox((b) => b && { ...b, mails: [...b.mails, ...p.items], mails_next_cursor: p.next_cursor });
+              } catch (e) {
+                setError((e as Error).message);
+              } finally {
+                setMoreBusy(false);
+              }
+            }}>{moreBusy ? "Loading…" : "Load more"}</button>
+          )}
         </>
       )}
     </div>

@@ -209,7 +209,7 @@ async def _own_open_issue(issues: IssueClient, nearby: list[dict]) -> dict | Non
     if not open_near or not issues.headers:
         return None
     try:
-        mine = {i["id"] for i in await issues.my_issues()}
+        mine = {i["id"] for i in await issues.mine_among([i["id"] for i in open_near])}
     except ServiceError:
         return None
     return next((i for i in open_near if i["id"] in mine), None)

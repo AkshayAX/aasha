@@ -15,10 +15,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aasha_common.auth import CurrentUser
+from aasha_common.pagination import after, decode_cursor, page_of
 
 from . import regions
 from .events import emit, reporters
@@ -34,11 +35,11 @@ from .schemas import (
     RegionRef,
     ReportCreate,
     ReportCreatedOut,
-    ReportOut,
     WardOut,
 )
 
 log = logging.getLogger(__name__)
+TIMELINE_PAGE = 20
 
 def utcnow() -> datetime:
     return datetime.now(UTC)
@@ -318,17 +319,26 @@ class IssueService:
         return issue
 
     # ---------- reads ----------
+    async def events_page(self, issue_id: uuid.UUID, cursor: str | None, limit: int) -> tuple[list, str | None]:
+        """An issue's history, newest first, one keyset page at a time."""
+        key = decode_cursor(cursor, "events", ("datetime", "int"))
+        stmt = select(IssueEvent).where(IssueEvent.issue_id == issue_id)
+        if key is not None:
+            stmt = stmt.where(after((IssueEvent.created_at, IssueEvent.id), key))
+        rows = (await self.session.scalars(
+            stmt.order_by(IssueEvent.created_at.desc(), IssueEvent.id.desc()).limit(limit + 1))).all()
+        return page_of(rows, limit, "events", lambda e: (e.created_at, e.id))
+
     async def detail(self, issue_id: uuid.UUID, user: CurrentUser | None) -> IssueDetailOut:
         issue = await self.get_issue(issue_id)
-        reports = (await self.session.scalars(
-            select(Report).where(Report.issue_id == issue.id, Report.deleted_at.is_(None)).order_by(Report.created_at)
-        )).all()
-        events = (await self.session.scalars(
-            select(IssueEvent).where(IssueEvent.issue_id == issue.id).order_by(IssueEvent.created_at, IssueEvent.id)
-        )).all()
+        events, next_cursor = await self.events_page(issue.id, None, TIMELINE_PAGE)
+        timeline_total = await self.session.scalar(
+            select(func.count()).select_from(IssueEvent).where(IssueEvent.issue_id == issue.id)) or 0
         me = None
         if user:
-            mine = next((r for r in reports if r.user_id == user.id), None)
+            mine = await self.session.scalar(
+                select(Report).where(Report.issue_id == issue.id, Report.user_id == user.id,
+                                     Report.deleted_at.is_(None)))
             if mine:
                 last_vote = await self.session.scalar(
                     select(Vote).where(Vote.issue_id == issue.id, Vote.user_id == user.id)
@@ -347,8 +357,9 @@ class IssueService:
                   {"code": place.code, "level": place.level, "name": place.name}] if place else [])
         return IssueDetailOut(
             **issue_out(issue).model_dump(),
-            reports=[ReportOut.model_validate(r) for r in reports],
-            timeline=[EventOut.model_validate(e) for e in events],
+            timeline=[EventOut.model_validate(e) for e in reversed(events)],
+            timeline_total=timeline_total,
+            timeline_next_cursor=next_cursor,
             me=me,
             regions=[RegionRef(**c) for c in trail if c["code"] != regions.INDIA],
         )

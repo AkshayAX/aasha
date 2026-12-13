@@ -108,6 +108,10 @@ const UI_PATHS = {
 
 export type IconName = keyof typeof UI_PATHS;
 
-export function Icon({ name, ...rest }: P & { name: IconName }) {
-  return <Svg {...rest}>{UI_PATHS[name]}</Svg>;
+// Icons that point along the reading direction; mirrored in right-to-left languages.
+const DIRECTIONAL = new Set<IconName>(["back", "forward", "withdraw"]);
+
+export function Icon({ name, className, ...rest }: P & { name: IconName }) {
+  const cls = DIRECTIONAL.has(name) ? `icon-dir${className ? ` ${className}` : ""}` : className;
+  return <Svg className={cls} {...rest}>{UI_PATHS[name]}</Svg>;
 }
