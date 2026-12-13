@@ -370,6 +370,8 @@ const ur: Catalog = {
   scorecardAsOf: "{date} تک",
   shareImage: "تصویر شیئر کریں",
   downloadImage: "تصویر ڈاؤن لوڈ کریں",
+  takePhoto: "تصویر کھینچیں",
+  fromGallery: "گیلری سے منتخب کریں",
 };
 
 export default ur;

@@ -370,6 +370,8 @@ const pa: Catalog = {
   scorecardAsOf: "{date} ਤੱਕ",
   shareImage: "ਤਸਵੀਰ ਸਾਂਝੀ ਕਰੋ",
   downloadImage: "ਤਸਵੀਰ ਡਾਊਨਲੋਡ ਕਰੋ",
+  takePhoto: "ਫੋਟੋ ਖਿੱਚੋ",
+  fromGallery: "ਗੈਲਰੀ ਵਿੱਚੋਂ ਚੁਣੋ",
 };
 
 export default pa;

@@ -370,6 +370,8 @@ const gu: Catalog = {
   scorecardAsOf: "{date} મુજબ",
   shareImage: "ચિત્ર શેર કરો",
   downloadImage: "ચિત્ર ડાઉનલોડ કરો",
+  takePhoto: "ફોટો લો",
+  fromGallery: "ગેલેરીમાંથી પસંદ કરો",
 };
 
 export default gu;

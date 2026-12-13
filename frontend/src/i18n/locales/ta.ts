@@ -370,6 +370,8 @@ const ta: Catalog = {
   scorecardAsOf: "{date} நிலவரப்படி",
   shareImage: "படத்தைப் பகிர்",
   downloadImage: "படத்தைப் பதிவிறக்கு",
+  takePhoto: "புகைப்படம் எடு",
+  fromGallery: "கேலரியிலிருந்து தேர்வு செய்",
 };
 
 export default ta;

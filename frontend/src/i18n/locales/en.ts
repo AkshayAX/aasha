@@ -373,6 +373,8 @@ const en = {
   scorecardAsOf: "As of {date}",
   shareImage: "Share image",
   downloadImage: "Download image",
+  takePhoto: "Take photo",
+  fromGallery: "Choose from gallery",
 } satisfies Record<string, string | Plural>;
 
 export default en;

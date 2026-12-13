@@ -370,6 +370,8 @@ const mr: Catalog = {
   scorecardAsOf: "{date} पर्यंत",
   shareImage: "चित्र शेअर करा",
   downloadImage: "चित्र डाउनलोड करा",
+  takePhoto: "फोटो काढा",
+  fromGallery: "गॅलरीतून निवडा",
 };
 
 export default mr;

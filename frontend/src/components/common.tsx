@@ -157,9 +157,14 @@ async function shrink(file: File, max = 1600): Promise<Blob> {
   }
 }
 
+/** Phones and tablets (touch-first): offer the camera directly as well as the gallery. */
+const touchFirst = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+
 export function PhotoButton({ value, onChange }: { value: string | null; onChange: (url: string | null) => void }) {
   const { t, user } = useApp();
-  const input = useRef<HTMLInputElement>(null);
+  const camera = useRef<HTMLInputElement>(null);
+  const gallery = useRef<HTMLInputElement>(null);
+  const [phone] = useState(touchFirst);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const pick = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -178,16 +183,30 @@ export function PhotoButton({ value, onChange }: { value: string | null; onChang
   };
   return (
     <div className="photo-btn">
-      <input ref={input} type="file" accept="image/*" capture="environment" hidden onChange={pick} />
+      {/* capture opens the rear camera straight away; the plain input offers the gallery (and files on a laptop) */}
+      <input ref={camera} type="file" accept="image/*" capture="environment" hidden onChange={pick} />
+      <input ref={gallery} type="file" accept="image/*" hidden onChange={pick} />
       {value ? (
         <div className="photo-preview">
           <img src={value} alt={t("photoAdded")} />
           <button className="icon-btn" onClick={() => onChange(null)} aria-label={t("removePhoto")}><Icon name="close" size={14} /></button>
         </div>
       ) : (
-        <button className="btn ghost" onClick={() => input.current?.click()} disabled={busy || !user}>
-          <Icon name="camera" size={18} /> {busy ? "…" : t("addPhoto")}
-        </button>
+        phone ? (
+          <div className="photo-choices">
+            <button className="btn ghost" onClick={() => camera.current?.click()} disabled={busy || !user}>
+              <Icon name="camera" size={18} /> {busy ? "…" : t("takePhoto")}
+            </button>
+            <button className="btn ghost" onClick={() => gallery.current?.click()} disabled={busy || !user}
+                    aria-label={t("fromGallery")} title={t("fromGallery")}>
+              <Icon name="image" size={18} />
+            </button>
+          </div>
+        ) : (
+          <button className="btn ghost" onClick={() => gallery.current?.click()} disabled={busy || !user}>
+            <Icon name="camera" size={18} /> {busy ? "…" : t("addPhoto")}
+          </button>
+        )
       )}
       {err && <p className="error small">{err}</p>}
     </div>

@@ -255,6 +255,7 @@ label.toggle input { width: 16px; height: 16px; min-height: 0; accent-color: var
 .draft-photo, .detail-photo { width: 100%; max-height: 260px; object-fit: cover; border-radius: var(--radius); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
 .photo-btn { display: inline-flex; flex-direction: column; }
+.photo-choices { display: inline-flex; gap: 0.4rem; }
 .photo-preview { position: relative; }
 .photo-preview img { width: 48px; height: 48px; object-fit: cover; border-radius: var(--radius-sm); display: block; }
 .photo-preview .icon-btn { position: absolute; top: -8px; inset-inline-end: -8px; }
@@ -429,7 +430,7 @@ tr.voided td .small { text-decoration: none; }
 .pending-list { list-style: none; padding: 0; margin: 0; }
 .pending-list li { display: flex; align-items: baseline; gap: 0.6rem; padding: 0.45rem 0;
   border-bottom: 1px solid var(--rule); }
-.pending-list .days { margin-inline-start: auto; flex: none; font-family: var(--mono); font-size: 0.85rem;
+.pending-list .days { margin-inline-start: auto; flex: none; font-family: var(--sans); font-variant-numeric: tabular-nums; font-size: 0.85rem;
   color: var(--text-secondary); }
 .pending-list .days.late { color: var(--text-primary); font-weight: 600; }
 
@@ -486,3 +487,4 @@ tr.voided td .small { text-decoration: none; }
 .scorecard-sheet img { width: 100%; height: auto; max-height: 68vh; object-fit: contain; border-radius: var(--radius-sm); border: 1px solid var(--rule); }
 .scorecard-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
 .scorecard-actions .btn:not([aria-label]) { flex: 1; justify-content: center; }
+.tile-value.words { font-family: var(--sans); font-weight: 600; }

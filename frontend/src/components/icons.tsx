@@ -85,6 +85,7 @@ const UI_PATHS = {
   person: <><circle cx="12" cy="8" r="3.6" /><path d="M5 20.5c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5" /></>,
   pin: <><path d="M12 21s6.5-5.9 6.5-11a6.5 6.5 0 0 0-13 0c0 5.1 6.5 11 6.5 11z" /><circle cx="12" cy="10" r="2.3" /></>,
   camera: <><path d="M4 8h3.5L9 5.5h6L16.5 8H20v11H4z" /><circle cx="12" cy="13.2" r="3.2" /></>,
+  image: <><rect x="4" y="5" width="16" height="14" rx="1.5" /><circle cx="9" cy="10" r="1.6" /><path d="m4.5 17.5 5-5 3.5 3.5 2.5-2.5 4 4" /></>,
   close: <path d="M6 6l12 12M18 6 6 18" />,
   check: <path d="M5 12.5 10 17.5 19 7" />,
   cross: <path d="M7 7l10 10M17 7 7 17" />,

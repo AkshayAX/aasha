@@ -370,6 +370,8 @@ const ml: Catalog = {
   scorecardAsOf: "{date} പ്രകാരം",
   shareImage: "ചിത്രം പങ്കിടുക",
   downloadImage: "ചിത്രം ഡൗൺലോഡ് ചെയ്യുക",
+  takePhoto: "ഫോട്ടോ എടുക്കുക",
+  fromGallery: "ഗാലറിയിൽ നിന്ന് തിരഞ്ഞെടുക്കുക",
 };
 
 export default ml;

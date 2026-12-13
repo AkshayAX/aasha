@@ -2,7 +2,8 @@ export function Tile({ label, value, sub }: { label: string; value: number | str
   return (
     <div className="tile">
       <span className="tile-label">{label}</span>
-      <strong className="tile-value">{value}</strong>
+      {/* monospace only for figures: words ("< 1 day", Indic scripts) set in a fixed-width face spread apart */}
+      <strong className={`tile-value${typeof value === "string" && !/^[\d₹,.%\s]+$/.test(value) ? " words" : ""}`}>{value}</strong>
       {sub && <span className="tile-sub">{sub}</span>}
     </div>
   );

@@ -370,6 +370,8 @@ const or: Catalog = {
   scorecardAsOf: "{date} ସୁଦ୍ଧା",
   shareImage: "ଚିତ୍ର ସେୟାର କରନ୍ତୁ",
   downloadImage: "ଚିତ୍ର ଡାଉନଲୋଡ କରନ୍ତୁ",
+  takePhoto: "ଫଟୋ ଉଠାନ୍ତୁ",
+  fromGallery: "ଗ୍ୟାଲେରୀରୁ ବାଛନ୍ତୁ",
 };
 
 export default or;

@@ -370,6 +370,8 @@ const hi: Catalog = {
   scorecardAsOf: "{date} तक",
   shareImage: "चित्र शेयर करें",
   downloadImage: "चित्र डाउनलोड करें",
+  takePhoto: "फ़ोटो खींचें",
+  fromGallery: "गैलरी से चुनें",
 };
 
 export default hi;

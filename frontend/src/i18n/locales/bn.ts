@@ -370,6 +370,8 @@ const bn: Catalog = {
   scorecardAsOf: "{date} অনুযায়ী",
   shareImage: "ছবি শেয়ার করুন",
   downloadImage: "ছবি ডাউনলোড করুন",
+  takePhoto: "ছবি তুলুন",
+  fromGallery: "গ্যালারি থেকে বেছে নিন",
 };
 
 export default bn;

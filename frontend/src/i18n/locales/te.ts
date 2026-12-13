@@ -370,6 +370,8 @@ const te: Catalog = {
   scorecardAsOf: "{date} నాటికి",
   shareImage: "చిత్రాన్ని షేర్ చేయండి",
   downloadImage: "చిత్రాన్ని డౌన్‌లోడ్ చేయండి",
+  takePhoto: "ఫోటో తీయండి",
+  fromGallery: "గ్యాలరీ నుండి ఎంచుకోండి",
 };
 
 export default te;

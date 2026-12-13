@@ -370,6 +370,8 @@ const kn: Catalog = {
   scorecardAsOf: "{date} ರಂತೆ",
   shareImage: "ಚಿತ್ರ ಹಂಚಿಕೊಳ್ಳಿ",
   downloadImage: "ಚಿತ್ರ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ",
+  takePhoto: "ಫೋಟೋ ತೆಗೆಯಿರಿ",
+  fromGallery: "ಗ್ಯಾಲರಿಯಿಂದ ಆರಿಸಿ",
 };
 
 export default kn;
