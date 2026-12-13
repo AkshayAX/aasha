@@ -57,6 +57,34 @@ boundaries, edited `reference/directory/*.csv`, or demo settings). No `.env` is 
 `123456`, mail saved as files, demo donations, and the rule-based assistant. Offline, the app still
 starts; complaints then use the nearest known locality instead of ward boundaries.
 
+### Try it: demo accounts and pages
+
+Log in with any demo number; the login code is always **`123456`** (demo numbers never send an SMS).
+
+| Phone | Account | Use it for |
+|---|---|---|
+| `9000000001` | **Admin** (`kengeri_kavya`) | Everything a citizen can do, plus the admin page |
+| `9000000002` | Citizen (`ravi_rides`) | Reporting, voting, "I see this too" |
+| `9000000003` | Citizen (`jayanagar_jyothi`) | A second reporter for the same problem |
+| `9000000004` | Citizen (`whitefield_wasim`) | A third reporter |
+
+| Page | URL | What's there |
+|---|---|---|
+| Speak (home) | http://localhost:3000/ | Report or ask by voice, or type |
+| My issues | http://localhost:3000/mine | Your complaints, status, votes |
+| Map | http://localhost:3000/map | Open and fixed complaints, ward boundaries |
+| Region pages | http://localhost:3000/regions/IN | India → state → district → city → ward, scorecard images |
+| Dashboard | http://localhost:3000/dashboard | Charts and CSV export |
+| **Admin** | **http://localhost:3000/admin** | Coverage, digests ("send now"), funds, officer contacts and routing uploads, upload history (log in as `9000000001`; also Profile → Admin) |
+| Support | http://localhost:3000/support | Donate (demo or Razorpay test mode) |
+| Transparency | http://localhost:3000/transparency | Public ledger of donations and spending |
+
+In Razorpay test mode, pay with Netbanking → any bank → **Success** (or test card `4100 2800 0000 1007`,
+any CVV, any future expiry). No money moves.
+
+To make another account an admin: `docker compose run --rm user-migrate python -m app.cli grant-admin PHONE`,
+then log in again.
+
 ---
 
 ## What it does

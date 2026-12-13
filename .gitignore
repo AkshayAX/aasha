@@ -1,6 +1,4 @@
 # ---------- secrets (never commit) ----------
-.env
-.env.*
 !.env.example
 
 # ---------- dependencies & build output ----------
@@ -25,7 +23,6 @@ uploads/
 # ---------- editor / OS ----------
 .DS_Store
 .idea/
-.vscode/
 *.swp
 
 # ---------- private working notes ----------
@@ -43,3 +40,4 @@ pitch/*
 
 # ---------- downloaded datasets (pinned in data/manifest.json, fetched by make data) ----------
 data/raw/
+config.bat
