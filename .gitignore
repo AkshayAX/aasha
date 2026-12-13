@@ -34,10 +34,12 @@ info.md
 a.txt
 discussion.md
 todo.txt
+WhatsApp Image 2026-12-13 at 2.38.17 PM.jpeg
 
 # ---------- pitch deck: ship the PDF, keep the build sources local ----------
 pitch/*
 !pitch/Aasha-pitch-deck.pdf
+!pitch/Aasha-pitch-deck.pptx
 
 # ---------- downloaded datasets (pinned in data/manifest.json, fetched by make data) ----------
 data/raw/
